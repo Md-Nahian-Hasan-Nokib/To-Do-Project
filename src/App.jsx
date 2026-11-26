@@ -23,6 +23,15 @@ function isNetworkFailure(error) {
   return !navigator.onLine || error?.name === 'TypeError' || /failed to fetch|network request/i.test(error?.message || '');
 }
 
+function withQueuedChanges(tasks, queue) {
+  return queue.reduce((current, operation) => {
+    if (operation.type === 'insert' && !current.some((task) => task.id === operation.row.id)) return [operation.row, ...current];
+    if (operation.type === 'update') return current.map((task) => task.id === operation.id ? { ...task, ...operation.changes } : task);
+    if (operation.type === 'delete') return current.filter((task) => task.id !== operation.id);
+    return current;
+  }, tasks);
+}
+
 function vapidKeyBytes(key) {
   const padding = '='.repeat((4 - key.length % 4) % 4);
   const base64 = (key + padding).replace(/-/g, '+').replace(/_/g, '/');
