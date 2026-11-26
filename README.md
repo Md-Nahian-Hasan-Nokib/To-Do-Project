@@ -1,78 +1,130 @@
 # Daylight
 
-Daylight is a local React task app backed by Supabase Auth and Postgres. It supports email accounts, private personal tasks, and optional shared workspaces protected by row-level security.
+Daylight is a calm, responsive task manager built with React and Supabase. Organize personal work, plan tasks on a calendar, and optionally collaborate in shared workspaces.
+
+## Features
+
+- Email sign-up, sign-in, email confirmation, and password recovery
+- Personal tasks and optional shared workspaces with expiring, email-bound invites
+- Task priorities, categories, notes, subtasks, and recurring schedules
+- Month and week calendar views, with drag-and-drop rescheduling
+- Search and filter tasks by status, title, or category
+- Light and dark themes, responsive layout, and reduced-motion support
+- Browser-local task cache and queued task changes that sync when connectivity returns
+- Optional push reminders through a Supabase Edge Function and scheduled job
+- JSON task backup export and import
+- Account deletion after password confirmation
+
+## Tech stack
+
+- React 18, Vite, and JavaScript
+- Supabase Auth, Postgres, Row Level Security, and Realtime
+- Supabase Edge Functions for optional push reminders
+- Vitest and React Testing Library
 
 ## Requirements
 
-- Node.js 22.12 or newer (`.nvmrc` selects Node 22)
-- A Supabase project for accounts and saved tasks
+- Node.js 22.12 or newer (the included `.nvmrc` selects Node 22)
+- npm
+- A Supabase project
+
+## Quick start
+
+1. Clone this repository and open the project directory.
+2. Install dependencies:
+
+   ```sh
+   npm ci
+   ```
+
+3. Create a Supabase project and configure its database using the [Supabase setup](#supabase-setup) below.
+4. Copy `.env.example` to `.env.local` and fill in your Supabase project URL and publishable key.
+5. Start the development server:
+
+   ```sh
+   npm run dev
+   ```
+
+6. Open [http://localhost:5173](http://localhost:5173).
+
+Stop the server with **Ctrl+C**. Restart it after changing `.env.local`.
+
+### Windows PowerShell
+
+```powershell
+npm.cmd ci
+Copy-Item .env.example .env.local
+notepad .env.local
+npm.cmd run dev
+```
 
 ## Supabase setup
 
 1. Create a Supabase project.
-2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql). This creates the tasks table, per-user row-level security policies, restricted database grants, collaboration tables and invite functions, and the account deletion function. If you already use Daylight, run this file again to add the due-date, priority, category, notes, subtasks, recurrence, and workspace columns. It also adds tasks to the Supabase Realtime publication for live updates.
-3. In Supabase Auth, enable email/password sign-in and email confirmation. Set the minimum password length to at least 10 characters.
-4. In Auth URL Configuration, allow `http://localhost:5173` as a redirect URL and use it as the Site URL while developing locally.
-5. Copy `.env.example` to `.env.local`. Set the project URL and publishable key from the Supabase project Connect dialog:
+2. Open the Supabase **SQL Editor**, paste the contents of [`supabase/schema.sql`](supabase/schema.sql), and run it. It creates or upgrades the task and collaboration tables, policies, grants, and database functions. Run the script again after pulling schema updates.
+3. In Supabase **Authentication → Providers**, enable email/password sign-in. Configure email confirmation to suit your project.
+4. In **Authentication → URL Configuration**, add `http://localhost:5173` to the allowed redirect URLs. Use that as the Site URL during local development.
+5. In the Supabase project settings, find the project URL and publishable key. Copy `.env.example` to `.env.local` and fill in:
 
    ```dotenv
-   VITE_SUPABASE_URL=https://your-project.supabase.co
+   VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
    VITE_SUPABASE_ANON_KEY=your-publishable-key
+   VITE_VAPID_PUBLIC_KEY=your-vapid-public-key
    ```
 
-   These are browser-side project settings. Never put a service-role key, secret key, or database password in this file.
+   `VITE_SUPABASE_ANON_KEY` accepts the Supabase publishable key used by this app. These `VITE_` values are included in browser code, so they must never contain secrets. Do not add a Supabase service-role key, secret key, database password, or VAPID private key here.
 
-## Run locally
+6. Start or restart Vite with `npm run dev`, then create an account in Daylight.
 
-In PowerShell, from the project folder:
+## Optional push reminders
 
-```powershell
-npm.cmd ci
-npm.cmd run dev
+Push reminders require browser permission and the Supabase server-side scheduler. They are separate from in-app task reminders and may not work in every browser or network environment.
+
+1. Generate a VAPID key pair using a trusted Web Push tool. Put only its public key in `.env.local` as `VITE_VAPID_PUBLIC_KEY`.
+2. In Supabase Edge Function secrets, configure:
+   - `VAPID_KEYS`: the full key-pair JSON, including the private key
+   - `VAPID_SUBJECT`: a contact URI such as `mailto:you@example.com`
+   - `REMINDER_CRON_SECRET`: a long random secret
+3. Deploy `supabase/functions/send-due-reminders` to your Supabase project with JWT verification disabled for this function. The function validates calls using `x-reminder-secret`.
+4. Enable `pg_cron`, `pg_net`, and Vault in Supabase. Store the project URL in Vault as `project_url` and the same scheduler secret as `reminder_cron_secret`.
+5. Run [`supabase/reminders-cron.sql`](supabase/reminders-cron.sql) in the Supabase SQL Editor.
+6. Restart the local app, sign in, enable **Reminders**, and allow notifications in the browser.
+
+Never commit VAPID private keys or scheduler secrets. If a private key has been shared or committed, replace it and update the corresponding Supabase secret and local public key.
+
+## Offline behavior
+
+Daylight caches a signed-in user's tasks in that browser and queues task changes locally when offline. Pending changes sync when the connection returns. The queue is browser-local: clearing site data or using another browser/device can remove or omit unsynced changes. Shared-workspace membership, account actions, invitations, and push configuration require a connection.
+
+## Development commands
+
+```sh
+npm run dev       # Start the local development server
+npm run lint      # Check source code
+npm test          # Run tests
+npm run build     # Create the production build in dist/
+npm run preview   # Preview the built app locally
 ```
 
-Open http://localhost:5173. If the setup screen appears, check that `.env.local` is beside `package.json`, has real project values, and restart the dev server after editing it.
+## Project structure
 
-Stop the server with **Ctrl+C**.
-
-## Background push reminders
-
-Push reminders work after the browser tab closes only after the Supabase function and scheduler are configured:
-
-1. Generate a VAPID key pair with Deno: `deno run https://raw.githubusercontent.com/negrel/webpush/master/cmd/generate-vapid-keys.ts`. Put the public application-server key in `.env.local` as `VITE_VAPID_PUBLIC_KEY=...`; keep the private key out of the frontend.
-2. In Supabase Edge Function secrets, set `VAPID_KEYS` to the full generated JSON key object, `VAPID_SUBJECT` to a real contact such as `mailto:you@example.com`, and `REMINDER_CRON_SECRET` to a long random value.
-3. Deploy `supabase/functions/send-due-reminders` to your Supabase project with JWT verification disabled for this function. It authenticates scheduler calls using the `x-reminder-secret` value.
-4. Enable `pg_cron`, `pg_net`, and Vault in Supabase. Store the project URL as Vault secret `project_url` and the same random scheduler secret as `reminder_cron_secret`.
-5. Run [`supabase/reminders-cron.sql`](supabase/reminders-cron.sql) in the SQL Editor. It checks for due tasks once a minute.
-6. Restart the local Vite server, sign in, and enable **Reminders** in Daylight. Allow browser notifications.
-
-Push delivery depends on the browser's push service and the Supabase scheduler. A device must have enabled reminders at least once while signed in. The reminder sender uses the Deno Web Push library; review its [security note](https://github.com/negrel/webpush) before using it for a public service.
-
-## Quality checks
-
-```powershell
-npm.cmd run lint
-npm.cmd test
-npm.cmd run build
+```text
+src/                           React application and tests
+public/                        Static files, web manifest, and notification service worker
+supabase/schema.sql            Database schema, access policies, and functions
+supabase/reminders-cron.sql    Optional push reminder schedule
+supabase/functions/            Optional Supabase Edge Functions
+.env.example                   Environment variable template
 ```
 
-The build output is written to `dist/` for local inspection.
+## Security and privacy
 
-## Features
+- Database access is protected by Supabase Row Level Security policies. Review the SQL policies before adapting the schema.
+- Browser code only uses the Supabase project URL, publishable key, and optional VAPID public key.
+- Task data is cached in the browser for offline use. Avoid using the app on a shared device if that local cache is a concern; sign out and clear site data when appropriate.
+- Account deletion removes the auth user and cascades related rows. Supabase infrastructure backups may retain deleted data until their configured retention period expires.
+- The Supabase project operator can access project data as an administrator.
 
-- Email registration, confirmation, sign-in, and password reset
-- Personal and shared tasks: add, search, complete, filter, and delete
-- Optional due date and time for tasks, with a month calendar and day agenda
-- Task priority and category labels, searchable alongside task titles
-- User-defined categories and category filtering
-- Daily, weekly, and monthly recurring tasks
-- Task notes and checkable subtasks
-- Month and week calendar views; drag a task to a different date to reschedule it
-- Live updates between open sessions through Supabase Realtime
-- Shared workspaces with email-bound, expiring invite links
-- Optional browser notifications when a task reaches its due date (enable with **Reminders** in the app header)
-- Download and import task backups as JSON (imports append tasks to the active workspace)
-- Delete an account after password confirmation
-- Responsive, keyboard-accessible interface
+## License
 
-Task changes are saved in Supabase. To share tasks, create a shared space, invite a collaborator by email, then send them the copied invitation link separately. The invite only works for a signed-in account with that email and expires after seven days. Push reminders need the server configuration above. Full offline editing and sync are not implemented yet. An AI assistant would need a securely configured server-side provider; do not place AI or push secrets in `.env.local` or frontend code. The Supabase project operator can access the database as an administrator. Account deletion removes the auth user and cascades their task rows; infrastructure backups may retain deleted data until their configured retention period expires.
+No license has been added yet. Add a `LICENSE` file before granting others permission to reuse or distribute this project.
