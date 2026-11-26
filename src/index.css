@@ -1,0 +1,7 @@
+:root { font-family: 'DM Sans', 'Segoe UI', sans-serif; color: #202b27; background: #f8f9f6; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+button, input { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #9bc6aa; outline-offset: 3px; }
+::selection { background: #d5ead9; color: #1b3c2d; }

@@ -1,0 +1,4 @@
+﻿project_id = "daylight"
+
+[functions.send-due-reminders]
+verify_jwt = false
