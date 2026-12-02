@@ -400,20 +400,32 @@ function TaskWorkspace({ session, onSignOut, theme, onToggleTheme }) {
     event.preventDefault(); const title = draft.trim(); if (!title || busy) return;
     if (addRepeatRule !== 'none' && !addDueAt) { setError('Add a due date and time before setting a repeating schedule.'); setShowAddDueAt(true); return; }
     setBusy(true); setError('');
-    const dueAt = addDueAt ? new Date(addDueAt).toISOString() : null;
-    const seriesId = addRepeatRule === 'none' ? null : crypto.randomUUID();
-    const workspaceId = workspaceChoice === 'personal' ? null : workspaceChoice;
-    const row = { id: crypto.randomUUID(), title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: '', subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId };
-    if (!navigator.onLine) {
-      if (enqueueOfflineChange({ type: 'insert', row })) { setTasks((current) => [row, ...current]); setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none'); }
-    } else {
-      const { data, error: insertError } = await supabase.from('tasks').insert(row).select('id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id').single();
-      if (insertError && isNetworkFailure(insertError)) {
-        if (enqueueOfflineChange({ type: 'insert', row })) { setTasks((current) => [row, ...current]); setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none'); }
-      } else if (insertError) setError(insertError.message.includes('row-level security') ? 'Your account does not have permission to add this task. Please contact support.' : 'Task could not be saved. Please try again.');
-      else { setTasks((current) => [data, ...current]); setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none'); }
+    try {
+      const dueAt = addDueAt ? new Date(addDueAt).toISOString() : null;
+      const seriesId = addRepeatRule === 'none' ? null : crypto.randomUUID();
+      const workspaceId = workspaceChoice === 'personal' ? null : workspaceChoice;
+      const row = { id: crypto.randomUUID(), title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: '', subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId };
+      const acceptTask = (task) => {
+        setTasks((current) => [task, ...current]); setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none');
+      };
+      if (!navigator.onLine) {
+        if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row);
+      } else {
+        const { data, error: insertError } = await supabase.from('tasks').insert(row).select('id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id').single();
+        if (insertError && isNetworkFailure(insertError)) {
+          if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row);
+        } else if (insertError) {
+          const detail = `${insertError.message || ''} ${insertError.details || ''} ${insertError.hint || ''}`;
+          if (/row-level security|permission denied|42501/i.test(`${detail} ${insertError.code || ''}`)) setError('Supabase denied this task. Run the latest supabase/schema.sql in your Supabase SQL Editor, then sign out and back in.');
+          else if (/does not exist|schema cache|42P01|PGRST[0-9]+/i.test(`${detail} ${insertError.code || ''}`)) setError('The Supabase tasks table is missing or outdated. Run the latest supabase/schema.sql in your Supabase SQL Editor.');
+          else setError(`Task could not be saved: ${insertError.message || 'Supabase returned an unknown error.'}`);
+        } else acceptTask(data);
+      }
+    } catch (saveError) {
+      setError(isNetworkFailure(saveError) ? 'Could not reach Supabase. Check your connection and try again.' : `Task could not be saved: ${saveError?.message || 'Unexpected error.'}`);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
   const toggleTask = async (task) => {
     setError(''); const next = !task.completed;
