@@ -404,7 +404,7 @@ function TaskWorkspace({ session, onSignOut, theme, onToggleTheme }) {
       const dueAt = addDueAt ? new Date(addDueAt).toISOString() : null;
       const seriesId = addRepeatRule === 'none' ? null : crypto.randomUUID();
       const workspaceId = workspaceChoice === 'personal' ? null : workspaceChoice;
-      const row = { id: crypto.randomUUID(), title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: '', subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId };
+      const row = { id: crypto.randomUUID(), user_id: session.user.id, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: '', subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId };
       const acceptTask = (task) => {
         setTasks((current) => [task, ...current]); setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none');
       };
