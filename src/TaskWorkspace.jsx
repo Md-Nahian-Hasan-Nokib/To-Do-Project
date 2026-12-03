@@ -120,6 +120,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [pendingLink, setPendingLink] = useState(readPendingLink);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(() => readStoredTasks(session.user.id).length === 0);
+  const [tasksFetched, setTasksFetched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [deleteDialog, setDeleteDialog] = useState(false);
@@ -214,9 +215,28 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       setError(queryError && !isNetworkFailure(queryError) ? 'Your tasks couldn’t be loaded. Check your connection, then retry.' : '');
       if (!queryError) setTasks(withQueuedChanges(data || [], readQueuedChanges(session.user.id)));
       setLoading(false);
+      setTasksFetched(true);
     });
     return () => { active = false; };
   }, [session.user.id]);
+  useEffect(() => {
+    if (!pendingLink.task && !pendingLink.settings) return undefined;
+    if (pendingLink.task && !tasksFetched) return undefined;
+    const timer = window.setTimeout(() => {
+      if (pendingLink.settings) setNotificationDialog(true);
+      if (pendingLink.task) {
+        const task = tasks.find((item) => item.id === pendingLink.task);
+        if (task) {
+          setWorkspaceChoice(task.workspace_id || 'personal'); setFilter('all'); setQuery(''); setCategoryFilter(''); setView('list');
+          setDetailsTaskId(task.id); setNotesDraft(task.notes || ''); setSubtasksDraft(Array.isArray(task.subtasks) ? task.subtasks : []); setSubtaskDraft('');
+          window.setTimeout(() => document.getElementById(`task-${task.id}`)?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }), 60);
+        } else setError('That task couldn’t be found. It may have been deleted, or it belongs to a space you’re no longer in.');
+      }
+      clearPendingLink();
+      setPendingLink({ task: null, settings: false });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingLink, tasksFetched, tasks]);
   const loadWorkspaceList = useCallback(async () => {
     const { data, error: workspaceError } = await supabase.from('workspace_members').select('role,workspace:workspaces(id,name)');
     if (workspaceError) return { error: workspaceError };
