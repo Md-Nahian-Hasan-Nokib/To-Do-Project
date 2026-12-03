@@ -1,7 +1,7 @@
 // Run with: deno test --allow-env supabase/functions/tests
 import { assert, assertEquals, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
 import { failed, maskEmail, maskPhone, safeEqual, sanitizeError, sent } from '../_shared/delivery.ts';
-import { sendEmail } from '../_shared/email.ts';
+import { emailConfig, freeSenderProblem, sendEmail, smtpOutcome } from '../_shared/email.ts';
 import { dueWording, formatDeadline, reminderEmail, reminderSms } from '../_shared/messages.ts';
 import { normalizePhone } from '../_shared/phone.ts';
 import { sendSms } from '../_shared/sms.ts';
@@ -85,7 +85,7 @@ Deno.test('removes personal data from stored errors and masks recipients', () =>
   assert(!safeEqual('secret', 'secret-longer'));
 });
 
-function withEnv(values: Record<string, string>, run: () => Promise<void>) {
+function withEnv(values: Record<string, string>, run: () => void | Promise<void>) {
   return async () => {
     const previous = Object.fromEntries(Object.keys(values).map((key) => [key, Deno.env.get(key)]));
     Object.entries(values).forEach(([key, value]) => Deno.env.set(key, value));
@@ -158,3 +158,30 @@ Deno.test('reports missing SMS configuration', withEnv({ SMS_PROVIDER: 'twilio',
   assertEquals(result.ok, false);
   if (!result.ok) assertStringIncludes(result.error, 'TWILIO_ACCOUNT_SID');
 }));
+
+Deno.test('SMTP needs host, login and password but no API key', withEnv({ EMAIL_PROVIDER: 'smtp', EMAIL_API_KEY: '', EMAIL_FROM: 'Daylight <me@gmail.com>', SMTP_HOST: 'smtp.gmail.com', SMTP_PORT: '', SMTP_USER: 'me@gmail.com', SMTP_PASSWORD: 'abcd efgh ijkl mnop' }, () => {
+  const config = emailConfig();
+  assertEquals(config.configured, true);
+  assertEquals(config.smtp.port, 465);
+  assertEquals(config.smtp.password, 'abcdefghijklmnop');
+}));
+
+Deno.test('reports each missing SMTP setting', withEnv({ EMAIL_PROVIDER: 'smtp', EMAIL_API_KEY: '', EMAIL_FROM: 'me@gmail.com', SMTP_HOST: '', SMTP_PORT: '', SMTP_USER: '', SMTP_PASSWORD: '' }, () => {
+  assertEquals(emailConfig().missing, ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASSWORD']);
+}));
+
+Deno.test('retries SMTP only when the message cannot have been accepted', () => {
+  assertEquals(smtpOutcome({ code: 'EAUTH', responseCode: 535 }).retryable, false);
+  assertStringIncludes(smtpOutcome({ code: 'EAUTH', responseCode: 535 }).error, 'App Password');
+  assertEquals(smtpOutcome({ code: 'ECONNECTION', message: 'connect ECONNREFUSED' }).retryable, true);
+  assertEquals(smtpOutcome({ code: 'EENVELOPE', responseCode: 452, response: '452 try later' }).retryable, true);
+  assertEquals(smtpOutcome({ code: 'EMESSAGE', responseCode: 550, response: '550 rejected for person@example.com' }).retryable, false);
+  assertStringIncludes(smtpOutcome({ code: 'EMESSAGE', responseCode: 550, response: '550 rejected for person@example.com' }).error, '[email]');
+  assertEquals(smtpOutcome({ code: 'ETIMEDOUT' }).retryable, false);
+});
+
+Deno.test('refuses a Gmail sender on Brevo instead of reporting a send that will be dropped', () => {
+  assertStringIncludes(freeSenderProblem('brevo', 'Daylight <someone@gmail.com>')!, 'EMAIL_PROVIDER=smtp');
+  assertEquals(freeSenderProblem('smtp', 'Daylight <someone@gmail.com>'), null);
+  assertEquals(freeSenderProblem('brevo', 'Daylight <reminders@example.com>'), null);
+});

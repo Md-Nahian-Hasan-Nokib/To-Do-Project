@@ -26,7 +26,7 @@ export function emailConfig() {
   const provider = env('EMAIL_PROVIDER').toLowerCase() as Provider;
   const apiKey = env('EMAIL_API_KEY');
   const from = env('EMAIL_FROM');
-  const smtp = { host: env('SMTP_HOST'), port: Number(env('SMTP_PORT') || 465), user: env('SMTP_USER'), password: env('SMTP_PASSWORD').replace(/s/g, '') };
+  const smtp = { host: env('SMTP_HOST'), port: Number(env('SMTP_PORT') || 465), user: env('SMTP_USER'), password: env('SMTP_PASSWORD').replace(/\s/g, '') };
   const missing = [
     !PROVIDERS.includes(provider) && 'EMAIL_PROVIDER (resend, brevo or smtp)',
     provider !== 'smtp' && !apiKey && 'EMAIL_API_KEY',
@@ -37,6 +37,16 @@ export function emailConfig() {
     !parseAddress(from) && 'EMAIL_FROM',
   ].filter(Boolean) as string[];
   return { provider, apiKey, from, smtp, replyTo: env('EMAIL_REPLY_TO'), missing, configured: missing.length === 0 };
+}
+
+// Brevo and Resend accept a send from these domains and then drop it (they cannot authenticate
+// them), so the app would report "sent" for an email that never arrives. Refuse up front instead.
+const FREE_MAILBOX_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com']);
+
+export function freeSenderProblem(provider: string, from: string): string | null {
+  const domain = parseAddress(from)?.email.split('@')[1]?.toLowerCase();
+  if (provider === 'smtp' || !domain || !FREE_MAILBOX_DOMAINS.has(domain)) return null;
+  return `${provider === 'brevo' ? 'Brevo' : 'Resend'} can’t send from a free address like @${domain}. Set EMAIL_PROVIDER=smtp to send through that mailbox, or use an address on your own domain.`;
 }
 
 export const isValidEmail = (value: string) => value.length <= 254 && /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(value);
@@ -51,6 +61,8 @@ export async function sendEmail(message: EmailMessage): Promise<DeliveryResult> 
   const config = emailConfig();
   if (!config.configured) return failed(`Email delivery is not configured on the server (missing ${config.missing.join(', ')}).`);
   if (!isValidEmail(message.to)) return failed('The account email address is not valid.');
+  const freeSender = freeSenderProblem(config.provider, config.from);
+  if (freeSender) return failed(freeSender);
   if (config.provider === 'smtp') return sendWithSmtp(config, message);
   return config.provider === 'resend' ? sendWithResend(config, message) : sendWithBrevo(config, message);
 }

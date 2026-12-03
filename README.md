@@ -23,7 +23,7 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 - Lucide icons and the self-hosted Schibsted Grotesk typeface
 - Supabase Auth, Postgres, Row Level Security, and Realtime
 - Supabase Edge Functions (Deno) and pg_cron for scheduled reminders
-- Resend or Brevo for email; Alpha SMS (sms.net.bd) or Twilio for SMS
+- Gmail (or any mailbox) over SMTP, Resend or Brevo for email; Alpha SMS (sms.net.bd) or Twilio for SMS
 - Vitest and React Testing Library; Deno tests for Edge Functions; PGlite for database tests
 
 ## Requirements
@@ -89,7 +89,7 @@ When a task has a reminder, Daylight emails or texts the owner at the reminder t
 1. Each task stores its reminder setting: `reminder_mode` (`none`, `offset` or `custom`), `reminder_offset_minutes` (0, 5, 15, 30, 60 or 1440), `reminder_at`, and `reminder_channel` (`default`, `email`, `sms` or `both`).
 2. Database triggers turn that setting into rows in `task_reminders`, one per channel. The rows are rescheduled when the due date, reminder setting or notification preferences change, and cancelled when the task is completed, its reminder is turned off, or the task is deleted. A unique index stops a reminder that was already sent from being created again.
 3. Every minute, `pg_cron` calls the `send-task-reminders` Edge Function. It claims due rows atomically (`FOR UPDATE SKIP LOCKED`), sends them, and records `sent`, `failed`, `cancelled`, or a retry.
-4. Retries: temporary failures (rate limits, provider outages, network errors) are retried after 1, 5 and 15 minutes, for 4 attempts in total. Permanent failures, such as an invalid number or missing configuration, fail at once. A timed-out request is only retried with Resend, whose idempotency key prevents duplicates.
+4. Retries: temporary failures (rate limits, provider outages, network errors) are retried after 1, 5 and 15 minutes, for 4 attempts in total. Permanent failures, such as an invalid number or missing configuration, fail at once. A timed-out request is only retried with Resend, whose idempotency key prevents duplicates. Over SMTP, only failures before the message was accepted (no connection, or a temporary 4xx reply) are retried.
 5. Late reminders: a reminder whose time has passed is still sent while the task's deadline is less than an hour in the past (for reminders with no deadline, while the reminder time is). After that it's cancelled as missed. For example, a "1 day before" reminder on a task due in two hours is sent straight away.
 6. Reminders go only to the task owner's own **confirmed** email address and **verified** phone number. Users verify a phone with a 6-digit code: up to 5 codes a day, 5 attempts per code, and a 10-minute expiry. No client can write a phone number, reminder row or delivery status directly.
 
@@ -99,7 +99,8 @@ When a task has a reminder, Daylight emails or texts the owner at the reminder t
 
 1. **Database.** Run the latest [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It's safe to re-run.
 2. **Choose providers.**
-   - Email: [Resend](https://resend.com) (verify a sending domain) or [Brevo](https://www.brevo.com) (a verified single sender is enough to start). Edge Functions use the providers' HTTPS APIs because outbound SMTP isn't reliable from Supabase Edge Functions.
+   - Email without a domain: `EMAIL_PROVIDER=smtp` with a Gmail account and a [Google App Password](https://myaccount.google.com/apppasswords) (needs 2-Step Verification), on `smtp.gmail.com` port 465. Supabase blocks outbound ports 25 and 587, so use 465. Gmail allows about 500 emails a day.
+   - Email with your own domain: [Resend](https://resend.com) or [Brevo](https://www.brevo.com), with the domain verified. Both reject free sender addresses such as @gmail.com, so the functions refuse that combination with a clear error instead of reporting a send that would be dropped.
    - SMS: [Alpha SMS / sms.net.bd](https://sms.net.bd/api) for Bangladeshi numbers, delivered over local operator routes, or [Twilio](https://www.twilio.com) for international numbers. SMS is optional; without it, email reminders work and SMS options stay disabled.
 3. **Secrets.** Copy [`supabase/functions/.env.example`](supabase/functions/.env.example) to `supabase/functions/.env` (git-ignored), fill it in, and upload it:
 
@@ -126,9 +127,10 @@ When a task has a reminder, Daylight emails or texts the owner at the reminder t
 | `REMINDER_CRON_SECRET` | Yes | Shared secret between pg_cron and `send-task-reminders` |
 | `APP_URL` | Recommended | Public app URL for the "Open task" and settings links in emails |
 | `APP_ORIGIN` | No | Restricts which site may call `notification-contact` (CORS) |
-| `EMAIL_PROVIDER` | For email | `resend` or `brevo` |
-| `EMAIL_API_KEY` | For email | Provider API key |
-| `EMAIL_FROM` | For email | Verified sender, e.g. `Daylight <reminders@your-domain.com>` |
+| `EMAIL_PROVIDER` | For email | `smtp`, `resend` or `brevo` |
+| `EMAIL_FROM` | For email | Sender, e.g. `Daylight <reminders@your-domain.com>`. With Gmail SMTP, use the same Gmail address as `SMTP_USER` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | `smtp` | Mail server (port 465), login and password. For Gmail, the password is an App Password |
+| `EMAIL_API_KEY` | `resend`, `brevo` | Provider API key |
 | `EMAIL_REPLY_TO` | No | Reply-to address |
 | `SMS_PROVIDER` | For SMS | `alpha_sms` or `twilio` |
 | `SMS_API_KEY`, `SMS_SENDER_ID` | Alpha SMS | API key; sender ID is optional (needs approval) |

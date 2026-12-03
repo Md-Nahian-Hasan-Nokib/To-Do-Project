@@ -20,8 +20,8 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:functions": "deno test --allow-env supabase/functions/tests",
-    "check:functions": "deno check supabase/functions/send-task-reminders/index.ts supabase/functions/notification-contact/index.ts",
+    "test:functions": "deno test --node-modules-dir=none --allow-env supabase/functions/tests",
+    "check:functions": "deno check --node-modules-dir=none supabase/functions/send-task-reminders/index.ts supabase/functions/notification-contact/index.ts",
     "test:db": "node supabase/tests/reminders-schema.test.mjs"
   },
   "devDependencies": {
