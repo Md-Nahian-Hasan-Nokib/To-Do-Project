@@ -140,7 +140,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .menu-header { display: flex; align-items: center; gap: 11px; padding: 10px 10px 12px; }
 .menu-header div { display: grid; min-width: 0; }
 .menu-header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
-.menu-header span { color: var(--muted); font-size: 12.5px; }
+.menu-header div span { color: var(--muted); font-size: 12.5px; }
 .menu-group { padding: 6px 0; border-top: 1px solid var(--line); }
 .menu-group:last-child { padding-bottom: 0; }
 .menu-group-label { padding: 4px 10px 6px; color: var(--muted); font-size: 12px; }
@@ -153,8 +153,8 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 /* ==========================================================================
    Today header and the day arc
    ========================================================================== */
-.today-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 28px; margin-bottom: 26px; }
-.today-copy { padding-bottom: 8px; }
+.today-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 28px; margin-bottom: 26px; }
+.today-copy { padding-bottom: 4px; }
 .today-date { color: var(--muted); font-size: 14px; font-weight: 520; }
 .today-header h1 { margin: 4px 0 10px; font-size: clamp(34px, 4.4vw, 46px); font-weight: 680; line-height: 1.04; letter-spacing: -0.04em; }
 .today-summary { max-width: 46ch; color: var(--ink-2); font-size: 15.5px; }
@@ -252,7 +252,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .task-check[aria-pressed='true'] svg { opacity: 1; transform: scale(1); color: var(--on-pine); }
 .task-check-sm { width: 18px; height: 18px; border-width: 1.5px; }
 
-.due-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; transition: background-color .15s, color .15s, border-color .15s, opacity .15s; }
+.due-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; white-space: nowrap; transition: background-color .15s, color .15s, border-color .15s, opacity .15s; }
 .due-chip.has-date { color: var(--ink-2); }
 .due-chip:hover { border-color: var(--line-strong); background: var(--surface); color: var(--ink); }
 .due-chip.is-today { background: var(--sun-soft); color: var(--sun-ink); }
@@ -317,7 +317,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .calendar { overflow: clip; border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); box-shadow: var(--shadow-1); animation: reveal .22s var(--ease); }
 .calendar-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 12px 10px; border-bottom: 1px solid var(--line); }
 .calendar-nav-group { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.calendar-nav-group h3 { margin-left: 8px; font-size: 17px; font-weight: 640; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calendar-nav-group h3 { margin-left: 8px; font-size: 17px; font-weight: 640; letter-spacing: -0.015em; white-space: nowrap; }
 .calendar-head-actions { display: flex; align-items: center; gap: 14px; }
 .calendar-hint { color: var(--faint); font-size: 12.5px; }
 
@@ -352,7 +352,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .agenda-item:hover .agenda-grip { opacity: 1; }
 .agenda-title { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 .agenda-item.is-complete .agenda-title { color: var(--faint); text-decoration: line-through; }
-.agenda-item time { color: var(--muted); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agenda-item time { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .agenda-empty { display: grid; justify-items: center; gap: 8px; padding: 28px 18px 32px; color: var(--faint); text-align: center; font-size: 13.5px; }
 
 .week-board { display: grid; grid-template-columns: repeat(7, minmax(132px, 1fr)); overflow-x: auto; scroll-snap-type: x proximity; }
@@ -373,7 +373,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .week-card .task-check { margin-top: 1px; }
 .week-card-title { display: block; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .week-card.is-complete .week-card-title { color: var(--faint); text-decoration: line-through; }
-.week-card time { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.week-card time { color: var(--muted); font-size: 12px; }
 
 .calendar-unscheduled { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 13.5px; text-align: left; }
 .calendar-unscheduled:hover { color: var(--ink); }
