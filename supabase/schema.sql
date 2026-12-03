@@ -158,7 +158,8 @@ create policy "Users can delete their own tasks"
 
 revoke all on public.tasks from anon, authenticated;
 grant select, delete on public.tasks to authenticated;
-grant insert (id, user_id, title, completed, due_at, priority, category, notes, subtasks, repeat_rule, series_id, workspace_id), update (title, completed, due_at, priority, category, notes, subtasks, repeat_rule, series_id, workspace_id) on public.tasks to authenticated;
+grant insert on public.tasks to authenticated;
+grant update (title, completed, due_at, priority, category, notes, subtasks, repeat_rule, series_id, workspace_id) on public.tasks to authenticated;
 
 create table if not exists public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),

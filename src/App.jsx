@@ -416,7 +416,10 @@ function TaskWorkspace({ session, onSignOut, theme, onToggleTheme }) {
           if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row);
         } else if (insertError) {
           const detail = `${insertError.message || ''} ${insertError.details || ''} ${insertError.hint || ''}`;
-          if (/row-level security|permission denied|42501/i.test(`${detail} ${insertError.code || ''}`)) setError('Supabase denied this task. Run the latest supabase/schema.sql in your Supabase SQL Editor, then sign out and back in.');
+          if (/row-level security|permission denied|42501/i.test(`${detail} ${insertError.code || ''}`)) {
+            const reason = [insertError.code, insertError.message, insertError.details].filter(Boolean).join(': ');
+            setError(`Supabase denied this task${reason ? ` (${reason})` : ''}. Confirm the latest supabase/schema.sql ran successfully in the connected project.`);
+          }
           else if (/does not exist|schema cache|42P01|PGRST[0-9]+/i.test(`${detail} ${insertError.code || ''}`)) setError('The Supabase tasks table is missing or outdated. Run the latest supabase/schema.sql in your Supabase SQL Editor.');
           else setError(`Task could not be saved: ${insertError.message || 'Supabase returned an unknown error.'}`);
         } else acceptTask(data);
