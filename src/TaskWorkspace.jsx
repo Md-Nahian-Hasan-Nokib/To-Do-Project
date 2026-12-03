@@ -908,7 +908,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     </Dialog>
 
     <Dialog open={notificationDialog} onClose={() => setNotificationDialog(false)} size="wide" labelledBy="notification-dialog-title" title="Notification settings"
-      description="Reminders are sent by the server at the time you choose, so they arrive even when Daylight is closed." icon={<BellRing size={19} aria-hidden="true" />}>
+      description="Get reminded before tasks are due, even when Daylight is closed." icon={<BellRing size={19} aria-hidden="true" />}>
       {settingsLoaded ? <NotificationSettings settings={notificationSettings} onSave={saveNotificationSettings} onSettingsReplaced={(next) => { setNotificationSettings(next); refreshReminders(); }}
         email={email} emailConfirmed={accountEmailConfirmed} deliveries={recentDeliveries}
         push={VAPID_PUBLIC_KEY ? { enabled: remindersEnabled, onToggle: toggleReminders, error: pushError } : null} /> : <SkeletonRows />}

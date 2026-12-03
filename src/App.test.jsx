@@ -263,11 +263,13 @@ describe('Daylight account access', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
     expect(await within(dialog).findByRole('switch', { name: 'Email reminders' })).toHaveAttribute('aria-checked', 'true');
-    expect(within(dialog).getByRole('switch', { name: 'SMS reminders' })).toBeDisabled();
+    expect(within(dialog).queryByRole('switch', { name: 'Text message (SMS)' })).not.toBeInTheDocument();
     expect(within(dialog).getByText('person@example.com')).toBeInTheDocument();
-    expect(await within(dialog).findByText(/Text reminders aren’t available yet/)).toBeInTheDocument();
+    expect(await within(dialog).findByText('Coming soon')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Text reminders aren’t available yet/)).toBeInTheDocument();
     expect(within(dialog).queryByLabelText('Mobile number')).not.toBeInTheDocument();
     expect(within(dialog).getByText('Renew passport')).toBeInTheDocument();
+    expect(within(dialog).getByText('1 failed')).toBeInTheDocument();
     expect(within(dialog).getByText('Failed')).toBeInTheDocument();
     expect(within(dialog).getByText(/domain not verified/)).toBeInTheDocument();
     expect(mocks.invoke).toHaveBeenCalledWith('notification-contact', { body: { action: 'status' } });
@@ -280,7 +282,7 @@ describe('Daylight account access', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
     fireEvent.change(await within(dialog).findByLabelText('Remind me'), { target: { value: '60' } });
 
-    expect(await within(dialog).findByText(/Saved\. Scheduled reminders were updated/)).toBeInTheDocument();
+    expect(await within(dialog).findByText('Saved')).toBeInTheDocument();
     expect(mocks.rpc).toHaveBeenCalledWith('save_my_notification_settings', { p_email_enabled: true, p_sms_enabled: false, p_default_channel: 'email', p_default_offset_minutes: 60, p_timezone: 'UTC' });
   });
 
