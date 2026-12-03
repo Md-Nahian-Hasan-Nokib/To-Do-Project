@@ -111,12 +111,55 @@ describe('Daylight account access', () => {
   it('creates a task in the signed-in user’s database', async () => {
     const query = configureWorkspace([]);
     render(<App />);
-    await screen.findByRole('heading', { name: 'Make room for what matters.' });
-    fireEvent.change(screen.getByRole('textbox', { name: 'New task' }), { target: { value: 'New task' } });
+    fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'New task' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
 
     expect(await screen.findByText('New task')).toBeInTheDocument();
     expect(query.insert).toHaveBeenCalledWith(expect.objectContaining({ title: 'New task', completed: false, due_at: null, priority: 'normal', category: '', notes: '', subtasks: [], repeat_rule: 'none', series_id: null, workspace_id: null }));
     expect(query.insert.mock.calls[0][0].id).toMatch(/^[0-9a-f-]{36}$/i);
+  });
+
+  it('creates a shared space from a dialog instead of a browser prompt', async () => {
+    configureWorkspace([]);
+    mocks.rpc.mockResolvedValue({ data: 'space-1', error: null });
+    const prompt = vi.spyOn(window, 'prompt');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New shared space' }));
+    fireEvent.change(screen.getByLabelText('Space name'), { target: { value: 'Thesis group' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create space' }));
+
+    expect(await screen.findByText(/Created “Thesis group”/)).toBeInTheDocument();
+    expect(mocks.rpc).toHaveBeenCalledWith('create_workspace', { workspace_name: 'Thesis group' });
+    expect(prompt).not.toHaveBeenCalled();
+    prompt.mockRestore();
+  });
+
+  it('groups overdue tasks and lists them under the Overdue view', async () => {
+    const yesterday = new Date(Date.now() - 86400000).toISOString();
+    const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString();
+    configureWorkspace([
+      { id: 'late', title: 'Submit lab report', completed: false, created_at: '2026-11-20T00:00:00Z', due_at: yesterday },
+      { id: 'later', title: 'Book flights', completed: false, created_at: '2026-11-21T00:00:00Z', due_at: nextWeek },
+    ]);
+    render(<App />);
+    expect(await screen.findByRole('region', { name: 'Overdue' })).toHaveTextContent('Submit lab report');
+    expect(screen.getByRole('region', { name: 'Upcoming' })).toHaveTextContent('Book flights');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Overdue/ }));
+    expect(screen.getByRole('heading', { level: 2, name: 'Overdue' })).toBeInTheDocument();
+    expect(screen.queryByText('Book flights')).not.toBeInTheDocument();
+    expect(screen.getByText('Submit lab report')).toBeInTheDocument();
+  });
+
+  it('reports a successful import as a notice, not an error', async () => {
+    const query = configureWorkspace([]);
+    query.insert.mockResolvedValue({ error: null });
+    const { container } = render(<App />);
+    await screen.findByRole('textbox', { name: 'New task' });
+    const file = new File([JSON.stringify([{ title: 'Imported task' }])], 'backup.json', { type: 'application/json' });
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+
+    expect(await screen.findByText(/Imported 1 task into Personal/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

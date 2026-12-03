@@ -2,19 +2,27 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f8f9f6" />
-    <meta name="color-scheme" content="light" />
-    <meta name="description" content="A calm, private space to organize your day and keep track of what matters." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#f2f3ee" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Daylight is a calm, private task list that puts your day on the clock: due times, a calendar, shared spaces and offline sync." />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="Daylight - make room for what matters" />
-    <meta property="og:description" content="A calm, private space to organize your day and keep track of what matters." />
+    <meta property="og:title" content="Daylight - plan the day you actually have" />
+    <meta property="og:description" content="A calm, private task list with due times, a calendar, shared spaces and offline sync." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.json" />
-    <title>Daylight - make room for what matters</title>
+    <title>Daylight - plan the day you actually have</title>
+    <script>
+      // Apply the saved theme before first paint so dark mode doesn't flash light.
+      try {
+        var stored = localStorage.getItem('daylight-theme');
+        var theme = stored === 'dark' || stored === 'light' ? stored : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+      } catch (error) { /* Falls back to the light theme. */ }
+    </script>
   </head>
   <body>
-    <noscript>This app needs JavaScript enabled in your browser.</noscript>
+    <noscript>Daylight needs JavaScript turned on in your browser.</noscript>
     <div id="root"></div>
     <script type="module" src="/src/index.jsx"></script>
   </body>

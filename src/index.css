@@ -1,7 +1,103 @@
-:root { font-family: 'DM Sans', 'Segoe UI', sans-serif; color: #202b27; background: #f8f9f6; font-synthesis: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
-* { box-sizing: border-box; }
+/*
+ * Daylight design tokens.
+ * Palette: cool paper and deep pine for structure; marigold is reserved for the sun (now / today);
+ * brick is reserved for overdue and destructive actions. Nothing else carries colour.
+ */
+:root {
+  --paper: #f2f3ee;
+  --rail: #e9ebe4;
+  --surface: #ffffff;
+  --surface-2: #f8f9f5;
+  --sunken: #eceee7;
+  --ink: #1b2420;
+  --ink-2: #3b4641;
+  --muted: #64706a;
+  --faint: #8f9993;
+  --line: #e2e5dd;
+  --line-strong: #ccd2c8;
+  --pine: #245c4a;
+  --pine-hover: #1b4a3b;
+  --pine-soft: #e1ede6;
+  --pine-ink: #1d5141;
+  --on-pine: #ffffff;
+  --sun: #e2a228;
+  --sun-soft: #fbefd5;
+  --sun-ink: #6b4a0a;
+  --brick: #b0402c;
+  --brick-soft: #f9e7e2;
+  --inverse: #1d2722;
+  --on-inverse: #eef1ec;
+
+  --radius-xs: 5px;
+  --radius-s: 8px;
+  --radius-m: 11px;
+  --radius-l: 15px;
+  --shadow-1: 0 1px 2px rgba(27, 36, 32, 0.05), 0 1px 1px rgba(27, 36, 32, 0.03);
+  --shadow-2: 0 2px 4px rgba(27, 36, 32, 0.04), 0 8px 24px -12px rgba(27, 36, 32, 0.16);
+  --shadow-pop: 0 18px 44px -14px rgba(20, 30, 25, 0.32), 0 3px 8px rgba(20, 30, 25, 0.07);
+  --ring: 0 0 0 3px color-mix(in srgb, var(--pine) 22%, transparent);
+  --ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --font: 'Schibsted Grotesk Variable', 'Schibsted Grotesk', ui-sans-serif, 'Segoe UI', system-ui, sans-serif;
+
+  color-scheme: light;
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  font-synthesis: none;
+  font-feature-settings: 'ss01';
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme='dark'] {
+  --paper: #121714;
+  --rail: #0e1210;
+  --surface: #1a201c;
+  --surface-2: #1e2521;
+  --sunken: #232b26;
+  --ink: #e6ebe7;
+  --ink-2: #c4ccc6;
+  --muted: #98a39c;
+  --faint: #6f7a73;
+  --line: #29312c;
+  --line-strong: #39433d;
+  --pine: #84c3aa;
+  --pine-hover: #9dd2bd;
+  --pine-soft: #1f3129;
+  --pine-ink: #a7d8c4;
+  --on-pine: #0e1a15;
+  --sun: #efb449;
+  --sun-soft: #3a2e15;
+  --sun-ink: #f6d38e;
+  --brick: #ee8c78;
+  --brick-soft: #3a211b;
+  --inverse: #e6ebe7;
+  --on-inverse: #16201b;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 2px 4px rgba(0, 0, 0, 0.2), 0 10px 26px -12px rgba(0, 0, 0, 0.5);
+  --shadow-pop: 0 20px 48px -12px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { background: var(--paper); }
 body { margin: 0; min-width: 320px; min-height: 100vh; }
-button, input { font: inherit; }
+#root { min-height: 100vh; }
+h1, h2, h3, p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; }
-button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #9bc6aa; outline-offset: 3px; }
-::selection { background: #d5ead9; color: #1b3c2d; }
+button:disabled { cursor: default; }
+a { color: var(--pine); }
+svg { flex: none; }
+:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--sun) 35%, transparent); color: var(--ink); }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
