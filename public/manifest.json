@@ -1,11 +1,11 @@
 {
   "short_name": "Daylight",
-  "name": "Daylight — make room for what matters",
+  "name": "Daylight — plan the day you actually have",
   "icons": [
     { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
   ],
   "start_url": ".",
   "display": "standalone",
-  "theme_color": "#f8f9f6",
-  "background_color": "#f8f9f6"
+  "theme_color": "#245c4a",
+  "background_color": "#f2f3ee"
 }
