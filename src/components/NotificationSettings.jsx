@@ -27,6 +27,15 @@ const emailError = (text) => (SERVER_EMAIL_PROBLEM.test(text)
   ? { tone: 'error', text: 'The email couldn’t be sent because of a problem on our side, not with your address. Try again later.', detail: text }
   : { tone: 'error', text });
 
+// Supabase Auth sends confirmation links itself. Its mailer errors ("Error sending email change email",
+// "email rate limit exceeded") come from the project's Auth email setup, not from the address typed.
+const authEmailError = (error, fallback) => {
+  const text = error?.message || '';
+  if (/rate limit|too many/i.test(text)) return { tone: 'error', text: 'Too many emails were sent recently. Try again in a little while.', detail: text };
+  if (/error sending|smtp|mail/i.test(text)) return { tone: 'error', text: 'We couldn’t send the link because of a problem on our side, not with the address. Try again later.', detail: text };
+  return { tone: 'error', text: text || fallback };
+};
+
 /** Seconds left on a cooldown, and a function to start one. */
 function useCooldown() {
   const [until, setUntil] = useState(0);
@@ -103,7 +112,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
     setBusy('confirm-email'); setEmailMessage(null);
     const { error } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: window.location.origin } });
     setBusy('');
-    if (error) { setEmailMessage({ tone: 'error', text: error.message || 'The confirmation email couldn’t be sent. Try again in a minute.' }); return; }
+    if (error) { setEmailMessage(authEmailError(error, 'The confirmation email couldn’t be sent. Try again in a minute.')); return; }
     startConfirmCooldown(60);
     setEmailMessage({ tone: 'success', text: `We sent a new confirmation link to ${email}. Open it, then come back here.` });
   };
@@ -115,7 +124,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
     setBusy('email'); setEmailMessage(null);
     const { error } = await supabase.auth.updateUser({ email: value }, { emailRedirectTo: window.location.origin });
     setBusy('');
-    if (error) { setEmailMessage({ tone: 'error', text: error.message || 'The email address couldn’t be changed.' }); return; }
+    if (error) { setEmailMessage(authEmailError(error, 'The email address couldn’t be changed.')); return; }
     setChangingEmail(false); setNewEmail('');
     setEmailMessage({ tone: 'success', text: `We sent a link to ${value}. Open it to finish the change. Until then, reminders and sign-in keep using ${email}.` });
   };

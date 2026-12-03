@@ -335,6 +335,20 @@ describe('Daylight account access', () => {
     expect(within(dialog).getByRole('button', { name: /Resend in \d+s/ })).toBeDisabled();
   });
 
+  it('explains an Auth mailer failure when changing the email address', async () => {
+    configureWorkspace([]);
+    mocks.updateUser.mockResolvedValue({ data: null, error: { message: 'Error sending email change email' } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Change email' }));
+    fireEvent.change(within(dialog).getByLabelText('New email address'), { target: { value: 'new@example.com' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send link' }));
+
+    expect(await within(dialog).findByText(/problem on our side, not with the address/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Error sending email change email')).toBeInTheDocument();
+  });
+
   it('opens the task linked from a reminder email', async () => {
     const taskId = '7f8b1f5c-3a3e-4c55-9e2a-0d6f1a2b3c4d';
     window.history.replaceState({}, '', `/?task=${taskId}`);
