@@ -92,6 +92,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [addCategory, setAddCategory] = useState('');
   const [categoryDrafts, setCategoryDrafts] = useState({});
   const [addRepeatRule, setAddRepeatRule] = useState('none');
+  const [addNotes, setAddNotes] = useState('');
   const [detailsTaskId, setDetailsTaskId] = useState(null);
   const [notesDraft, setNotesDraft] = useState('');
   const [subtasksDraft, setSubtasksDraft] = useState([]);
@@ -273,6 +274,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   useEffect(() => {
     let active = true;
     const loadSettings = async () => {
+      await refreshReminders();
       try {
         const { data, error: settingsError } = await supabase.from('notification_settings').select('*').maybeSingle();
         if (!active) return;
@@ -289,7 +291,6 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       if (active) setSettingsLoaded(true);
     };
     loadSettings();
-    refreshReminders();
     return () => { active = false; };
   }, [refreshReminders]);
   useEffect(() => {
@@ -511,23 +512,35 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     await copyInviteLink(invitationUrl);
   };
 
-  const resetComposer = () => { setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none'); };
+  const resetReminderDraft = () => { setAddReminder(null); setAddReminderAt(''); setAddReminderChannel('default'); };
+  const resetComposer = () => { setDraft(''); setAddDueAt(''); setShowAddDueAt(false); setAddPriority('normal'); setAddCategory(''); setAddNotes(''); setAddRepeatRule('none'); resetReminderDraft(); };
+  // Until the user picks a reminder, a task with a due time gets their default reminder.
+  const defaultReminderChoice = notificationSettings.default_offset_minutes == null ? 'none' : String(notificationSettings.default_offset_minutes);
+  const composerReminder = addReminder ?? (addDueAt ? defaultReminderChoice : 'none');
   const addTask = async (event) => {
     event.preventDefault(); const title = draft.trim(); if (!title || busy) return;
     if (addRepeatRule !== 'none' && !addDueAt) { setError('Add a due date and time before setting a repeating schedule.'); setShowAddDueAt(true); return; }
+    if (composerReminder === 'custom' && !addReminderAt) { setError('Choose when the custom reminder should be sent.'); setShowAddDueAt(true); return; }
+    if (!['none', 'custom'].includes(composerReminder) && !addDueAt) { setError('Add a due date for this reminder, or choose a custom reminder time.'); setShowAddDueAt(true); return; }
     setBusy(true); setError('');
     try {
       const dueAt = addDueAt ? new Date(addDueAt).toISOString() : null;
       const seriesId = addRepeatRule === 'none' ? null : crypto.randomUUID();
       const workspaceId = workspaceChoice === 'personal' ? null : workspaceChoice;
-      const row = { id: crypto.randomUUID(), user_id: session.user.id, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: '', subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId };
-      const acceptTask = (task) => { setTasks((current) => [task, ...current]); resetComposer(); };
+      const reminder = reminderColumns(composerReminder, addReminderAt, composerReminder === 'none' ? 'default' : addReminderChannel);
+      const row = { id: crypto.randomUUID(), user_id: session.user.id, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority: addPriority, category: addCategory, notes: addNotes.trim(), subtasks: [], repeat_rule: addRepeatRule, series_id: seriesId, workspace_id: workspaceId, ...reminder };
+      const acceptTask = (task, offline = false) => {
+        setTasks((current) => [task, ...current]); resetComposer();
+        if (reminder.reminder_mode === 'none') return;
+        if (offline) setNotice('Task saved offline. Its reminder will be scheduled when you reconnect.');
+        else { const message = scheduleMessage(row, notificationSettings); if (message) setNotice(`Task added. ${message}`); refreshReminders(); }
+      };
       if (!navigator.onLine) {
-        if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row);
+        if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row, true);
       } else {
         const { data, error: insertError } = await supabase.from('tasks').insert(row).select(TASK_COLUMNS).single();
         if (insertError && isNetworkFailure(insertError)) {
-          if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row);
+          if (enqueueOfflineChange({ type: 'insert', row })) acceptTask(row, true);
         } else if (insertError) {
           const detail = `${insertError.message || ''} ${insertError.details || ''} ${insertError.hint || ''}`;
           if (/row-level security|permission denied|42501/i.test(`${detail} ${insertError.code || ''}`)) {
@@ -557,7 +570,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (updateError) { setTasks((current) => current.map((item) => item.id === task.id ? { ...item, completed: task.completed } : item)); setError('That change couldn’t be saved. Try again.'); }
     else if (next && task.repeat_rule && task.repeat_rule !== 'none' && task.due_at && task.series_id) {
       const nextDueAt = nextOccurrence(task.due_at, task.repeat_rule);
-      const row = { id: crypto.randomUUID(), title: task.title, completed: false, created_at: new Date().toISOString(), due_at: nextDueAt, priority: task.priority || 'normal', category: task.category || '', notes: task.notes || '', subtasks: (task.subtasks || []).map((step) => ({ id: crypto.randomUUID(), title: step.title, completed: false })), repeat_rule: task.repeat_rule, series_id: task.series_id, workspace_id: task.workspace_id || null };
+      const row = { id: crypto.randomUUID(), title: task.title, completed: false, created_at: new Date().toISOString(), due_at: nextDueAt, priority: task.priority || 'normal', category: task.category || '', notes: task.notes || '', subtasks: (task.subtasks || []).map((step) => ({ id: crypto.randomUUID(), title: step.title, completed: false })), repeat_rule: task.repeat_rule, series_id: task.series_id, workspace_id: task.workspace_id || null, ...repeatedReminder(task, nextDueAt) };
       if (!navigator.onLine) { enqueueOfflineChange({ type: 'insert', row }); setTasks((current) => [row, ...current]); }
       else {
         const { data: nextTask, error: repeatError } = await supabase.from('tasks').insert(row).select(TASK_COLUMNS).single();
@@ -606,6 +619,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (!navigator.onLine) { enqueueOfflineChange({ type: 'update', id: task.id, changes: { due_at: dueAt } }); setTasks((current) => current.map((item) => item.id === task.id ? { ...item, due_at: dueAt } : item)); }
     else { const result = await supabase.from('tasks').update({ due_at: dueAt }).eq('id', task.id); dueError = result.error; if (dueError && isNetworkFailure(dueError)) { enqueueOfflineChange({ type: 'update', id: task.id, changes: { due_at: dueAt } }); setTasks((current) => current.map((item) => item.id === task.id ? { ...item, due_at: dueAt } : item)); dueError = null; } else if (!dueError) setTasks((current) => current.map((item) => item.id === task.id ? { ...item, due_at: dueAt } : item)); }
     if (dueError) setError('The due date couldn’t be saved. Try again.');
+    else if (navigator.onLine) { noticeIfReminderMoved(task, dueAt); refreshReminders(); }
     setSavingDueTaskId(null);
     setEditingDueTaskId(null);
   };
@@ -622,7 +636,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     setTasks((current) => current.map((item) => item.id === task.id ? { ...item, due_at: dueAt } : item));
     setSelectedCalendarDay(dateKey);
     if (!navigator.onLine) enqueueOfflineChange({ type: 'update', id: task.id, changes: { due_at: dueAt } });
-    else { const { error: moveError } = await supabase.from('tasks').update({ due_at: dueAt }).eq('id', task.id); if (moveError && isNetworkFailure(moveError)) enqueueOfflineChange({ type: 'update', id: task.id, changes: { due_at: dueAt } }); else if (moveError) { await refreshTasks(); setError('The task couldn’t be moved. Try again.'); } }
+    else { const { error: moveError } = await supabase.from('tasks').update({ due_at: dueAt }).eq('id', task.id); if (moveError && isNetworkFailure(moveError)) enqueueOfflineChange({ type: 'update', id: task.id, changes: { due_at: dueAt } }); else if (moveError) { await refreshTasks(); setError('The task couldn’t be moved. Try again.'); } else { noticeIfReminderMoved(task, dueAt); refreshReminders(); } }
   };
   const updateTaskOrganization = async (task, changes) => {
     const previous = { priority: task.priority || 'normal', category: task.category || '' };
@@ -718,7 +732,21 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     { id: 'overdue', label: 'Overdue', count: overdueCount },
     { id: 'completed', label: 'Completed', count: completedCount },
   ];
-  const hasComposerOptions = Boolean(addDueAt || addCategory || addPriority !== 'normal' || addRepeatRule !== 'none');
+  const hasComposerOptions = Boolean(addDueAt || addCategory || addNotes || addPriority !== 'normal' || addRepeatRule !== 'none' || addReminder !== null);
+  const remindersByTask = useMemo(() => {
+    const grouped = new Map();
+    reminderRows.forEach((row) => grouped.set(row.task_id, [...(grouped.get(row.task_id) || []), row]));
+    return grouped;
+  }, [reminderRows]);
+  const recentDeliveries = useMemo(() => {
+    const titles = new Map(tasks.map((task) => [task.id, task.title]));
+    return reminderRows.filter((row) => row.status !== 'cancelled')
+      .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at)).slice(0, 10)
+      .map((row) => ({ ...row, taskTitle: titles.get(row.task_id) }));
+  }, [reminderRows, tasks]);
+  const accountEmailConfirmed = Boolean(session.user.email_confirmed_at || session.user.confirmed_at);
+  const reminderHandlers = { byTask: remindersByTask, settings: notificationSettings, email, onSave: updateTaskReminder, onOpenSettings: openNotificationSettings };
+  const deliveryOn = notificationSettings.email_enabled || notificationSettings.sms_enabled;
   const greetingSummary = [
     dueTodayCount ? `${dueTodayCount} ${dueTodayCount === 1 ? 'task' : 'tasks'} due today` : 'Nothing due today',
     overdueCount ? `${overdueCount} overdue` : null,
@@ -744,11 +772,11 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
         </div>
         <div className="topbar-actions">
           {(!isOnline || pendingSyncCount > 0) && <span className="topbar-sync" role="status">{!isOnline ? 'Offline' : `${pendingSyncCount} to sync`}</span>}
-          <button type="button" className={`icon-button with-label reminder-toggle ${remindersEnabled ? 'is-on' : ''}`} onClick={toggleReminders} aria-pressed={remindersEnabled} title={remindersEnabled ? 'Turn off due-date reminders' : 'Get a notification when a task is due'}>
-            {remindersEnabled ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>{remindersEnabled ? 'Reminders on' : 'Reminders off'}</span>
+          <button type="button" className={`icon-button with-label reminder-toggle ${deliveryOn ? 'is-on' : ''}`} onClick={openNotificationSettings} aria-haspopup="dialog" title="Email, SMS and browser reminder settings">
+            {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
-          <AccountMenu email={email} scopeName={scopeName} onExport={exportTasks} onImport={importTasks} onSignOut={onSignOut} onDeleteAccount={openDeleteDialog} />
+          <AccountMenu email={email} scopeName={scopeName} onExport={exportTasks} onImport={importTasks} onSignOut={onSignOut} onDeleteAccount={openDeleteDialog} onNotificationSettings={openNotificationSettings} />
         </div>
       </header>
 
@@ -794,7 +822,15 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
               <label className="field-label" htmlFor="new-task-repeat">Repeat</label>
               <select id="new-task-repeat" value={addRepeatRule} onChange={(event) => setAddRepeatRule(event.target.value)}><option value="none">Never</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
             </div>
-            <button type="button" className="text-button composer-reset" onClick={() => { setAddDueAt(''); setAddPriority('normal'); setAddCategory(''); setAddRepeatRule('none'); }} disabled={!hasComposerOptions}>Reset details</button>
+            <div className="field composer-wide">
+              <label className="field-label" htmlFor="new-task-notes">Description <span className="field-label-count">Optional</span></label>
+              <textarea id="new-task-notes" rows={2} maxLength={4000} value={addNotes} onChange={(event) => setAddNotes(event.target.value)} placeholder="Context, links or instructions" />
+            </div>
+            <div className="composer-reminder">
+              <ReminderFields idPrefix="new-task" choice={composerReminder} onChoice={setAddReminder} customAt={addReminderAt} onCustomAt={setAddReminderAt}
+                channel={addReminderChannel} onChannel={setAddReminderChannel} hasDue={Boolean(addDueAt)} settings={notificationSettings} email={email} onOpenSettings={openNotificationSettings} />
+            </div>
+            <button type="button" className="text-button composer-reset" onClick={() => { setAddDueAt(''); setAddPriority('normal'); setAddCategory(''); setAddNotes(''); setAddRepeatRule('none'); resetReminderDraft(); }} disabled={!hasComposerOptions}>Reset details</button>
           </div>}
         </form>
         <CategoryOptions />
@@ -835,7 +871,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             ? <EmptyState filter={filter} query={query} hasAnyTasks={scopedTasks.length > 0} onClearSearch={() => setQuery('')} onFocusComposer={() => composerRef.current?.focus()} />
             : taskGroups.map((group) => <section className={`task-group group-${group.id}`} key={group.id} aria-label={showGroupHeadings || taskGroups.length > 1 ? group.label : FILTER_TITLES[filter]}>
               {(showGroupHeadings || taskGroups.length > 1) && <h3 className="task-group-title">{group.label}<span>{group.tasks.length}</span></h3>}
-              {group.tasks.map((task) => <TaskRow key={task.id} task={task} now={now} onToggle={toggleTask} onDelete={deleteTask} due={rowHandlers.due} details={rowHandlers.details}
+              {group.tasks.map((task) => <TaskRow key={task.id} task={task} now={now} onToggle={toggleTask} onDelete={deleteTask} due={rowHandlers.due} details={rowHandlers.details} reminders={reminderHandlers}
                 organization={{ categoryDraft: categoryDrafts[task.id], onCategoryDraft: (value) => setCategoryDrafts((current) => ({ ...current, [task.id]: value })), onCategoryBlur: commitCategory, onUpdate: updateTaskOrganization }} />)}
             </section>)}
         </div> : <CalendarView mode={view === 'week' ? 'week' : 'month'} calendarMonth={calendarMonth} calendarCells={calendarCells} weekDays={weekDays} tasksByDay={calendarTasksByDay}
@@ -869,6 +905,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
         {inviteError && <p className="form-message is-error" role="alert">{inviteError}</p>}
         <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={() => setInviteDialog(false)} disabled={inviteBusy}>Cancel</button><button type="submit" className="button button-primary" disabled={!inviteEmail.trim() || inviteBusy}>{inviteBusy ? 'Creating link…' : 'Create invite link'}</button></div>
       </form>}
+    </Dialog>
+
+    <Dialog open={notificationDialog} onClose={() => setNotificationDialog(false)} size="wide" labelledBy="notification-dialog-title" title="Notification settings"
+      description="Reminders are sent by the server at the time you choose, so they arrive even when Daylight is closed." icon={<BellRing size={19} aria-hidden="true" />}>
+      {settingsLoaded ? <NotificationSettings settings={notificationSettings} onSave={saveNotificationSettings} onSettingsReplaced={(next) => { setNotificationSettings(next); refreshReminders(); }}
+        email={email} emailConfirmed={accountEmailConfirmed} deliveries={recentDeliveries}
+        push={VAPID_PUBLIC_KEY ? { enabled: remindersEnabled, onToggle: toggleReminders, error: pushError } : null} /> : <SkeletonRows />}
+      <div className="dialog-actions"><button type="button" className="button button-primary" onClick={() => setNotificationDialog(false)}>Done</button></div>
     </Dialog>
 
     <Dialog open={deleteDialog} onClose={() => setDeleteDialog(false)} busy={accountBusy} tone="danger" labelledBy="delete-account-title" title="Delete your account?" icon={<Trash2 size={19} aria-hidden="true" />}

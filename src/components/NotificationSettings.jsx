@@ -198,6 +198,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
         </div>
         <Switch checked={push.enabled} labelledBy="settings-push-title" onChange={push.onToggle} />
       </div>
+      {push.error && <p className="form-message is-error" role="alert">{push.error}</p>}
     </section>}
 
     <section className="settings-section" aria-labelledby="settings-history-title">
