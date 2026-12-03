@@ -772,7 +772,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
         </div>
         <div className="topbar-actions">
           {(!isOnline || pendingSyncCount > 0) && <span className="topbar-sync" role="status">{!isOnline ? 'Offline' : `${pendingSyncCount} to sync`}</span>}
-          <button type="button" className={`icon-button with-label reminder-toggle ${deliveryOn ? 'is-on' : ''}`} onClick={openNotificationSettings} aria-haspopup="dialog" title="Email, SMS and browser reminder settings">
+          <button type="button" className={`icon-button with-label reminder-toggle ${deliveryOn ? 'is-on' : ''}`} onClick={openNotificationSettings} aria-haspopup="dialog" aria-label="Reminders" title="Email, SMS and browser reminder settings">
             {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />

@@ -12,6 +12,8 @@
 # secrets and local configuration
 /.env*
 !/.env.example
+/supabase/**/.env*
+!/supabase/functions/.env.example
 
 # production
 /build
