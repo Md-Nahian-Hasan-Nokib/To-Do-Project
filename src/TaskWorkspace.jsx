@@ -434,6 +434,51 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     }
   };
 
+  const saveNotificationSettings = async (next) => {
+    try {
+      const { data, error: saveError } = await supabase.rpc('save_my_notification_settings', {
+        p_email_enabled: next.email_enabled, p_sms_enabled: next.sms_enabled, p_default_channel: next.default_channel,
+        p_default_offset_minutes: next.default_offset_minutes, p_timezone: next.timezone,
+      });
+      if (saveError) {
+        if (/schema cache|does not exist|PGRST202|42883/i.test(`${saveError.code} ${saveError.message}`)) return 'Notification settings need the latest supabase/schema.sql. Run it in the Supabase SQL Editor.';
+        return saveError.message || 'Settings couldn’t be saved. Try again.';
+      }
+      setNotificationSettings(data);
+      refreshReminders();
+      return null;
+    } catch (saveError) {
+      return isNetworkFailure(saveError) ? 'You’re offline. Reconnect, then change notification settings.' : 'Settings couldn’t be saved. Try again.';
+    }
+  };
+  const openNotificationSettings = () => { setPushError(''); setNotificationDialog(true); refreshReminders(); };
+
+  /** Save a task's reminder configuration; the database reschedules delivery from it. */
+  const updateTaskReminder = async (task, columns) => {
+    const previous = { reminder_mode: task.reminder_mode || 'none', reminder_offset_minutes: task.reminder_offset_minutes ?? null, reminder_at: task.reminder_at ?? null, reminder_channel: task.reminder_channel || 'default' };
+    setTasks((current) => current.map((item) => item.id === task.id ? { ...item, ...columns } : item));
+    let saveError = null; let offline = false;
+    if (!navigator.onLine) offline = enqueueOfflineChange({ type: 'update', id: task.id, changes: columns });
+    else {
+      const result = await supabase.from('tasks').update(columns).eq('id', task.id);
+      saveError = result.error;
+      if (saveError && isNetworkFailure(saveError)) { offline = enqueueOfflineChange({ type: 'update', id: task.id, changes: columns }); saveError = null; }
+    }
+    if (saveError) {
+      setTasks((current) => current.map((item) => item.id === task.id ? { ...item, ...previous } : item));
+      setError('The reminder couldn’t be saved. Try again.');
+      return;
+    }
+    if (offline) setNotice('Saved offline. The reminder will be scheduled when you reconnect.');
+    else setNotice(columns.reminder_mode === 'none' ? 'Reminder turned off. Nothing will be sent for this task.' : scheduleMessage({ ...task, ...columns }, notificationSettings) || 'Reminder saved.');
+    refreshReminders();
+  };
+  const noticeIfReminderMoved = (task, dueAt) => {
+    if (task.reminder_mode !== 'offset') return;
+    const message = scheduleMessage({ ...task, due_at: dueAt }, notificationSettings);
+    if (message) setNotice(`Due date saved. ${message}`);
+  };
+
   const openSpaceDialog = () => { setSpaceName(''); setSpaceError(''); setSpaceDialog(true); setSidebarOpen(false); };
   const createWorkspace = async (event) => {
     event.preventDefault();
