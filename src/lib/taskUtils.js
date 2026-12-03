@@ -1,5 +1,6 @@
 export const THEME_KEY = 'daylight-theme';
-export const TASK_COLUMNS = 'id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id';
+export const TASK_COLUMNS = 'id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id,reminder_mode,reminder_offset_minutes,reminder_at,reminder_channel';
+export const REMINDER_COLUMNS = 'id,task_id,channel,scheduled_at,status,sent_at,attempt_count,last_error,recipient,updated_at';
 export const DEFAULT_CATEGORIES = ['Work', 'Personal', 'Health', 'Learning', 'Other'];
 
 export const taskCacheKey = (userId) => `daylight-task-cache:${userId}`;
