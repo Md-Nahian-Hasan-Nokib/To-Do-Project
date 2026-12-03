@@ -150,11 +150,12 @@ async function sendTest(supabase: SupabaseClient, user: User, channel: unknown) 
   const nowIso = new Date().toISOString();
   if (settings) {
     const previous = settings.last_test_sent_at as string | null;
-    if (previous && Date.now() - new Date(previous).getTime() < TEST_INTERVAL_MS) return problem('Wait a minute before sending another test.', 429);
+    const waitMs = previous ? TEST_INTERVAL_MS - (Date.now() - new Date(previous).getTime()) : 0;
+    if (waitMs > 0) return json({ error: 'Wait a minute before sending another test.', retryAfter: Math.ceil(waitMs / 1000) }, 429);
     const update = supabase.from('notification_settings').update({ last_test_sent_at: nowIso }).eq('user_id', user.id);
     const { data: claimed, error } = await (previous ? update.eq('last_test_sent_at', previous) : update.is('last_test_sent_at', null)).select('user_id');
     if (error) throw error;
-    if (!claimed?.length) return problem('Wait a minute before sending another test.', 429);
+    if (!claimed?.length) return json({ error: 'Wait a minute before sending another test.', retryAfter: 60 }, 429);
   } else {
     const { error } = await supabase.from('notification_settings').insert({ user_id: user.id, last_test_sent_at: nowIso });
     if (error) throw error;

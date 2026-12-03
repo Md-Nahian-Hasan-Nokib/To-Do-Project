@@ -535,6 +535,16 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .channel-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .channel-form input { flex: 1 1 180px; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); font-size: 13.5px; }
 .channel-form input:focus { outline: 0; border-color: var(--pine); box-shadow: var(--ring); }
+.pending-badge { display: inline-flex; align-items: center; height: 19px; margin-left: 4px; padding: 0 7px; border-radius: 999px; background: var(--sun-soft); color: var(--sun-ink); font-size: 11.5px; font-weight: 600; vertical-align: 1px; }
+.channel > .channel-callout { margin-left: 46px; }
+.channel-callout { display: grid; justify-items: start; gap: 8px; padding: 10px 12px; border-radius: var(--radius-s); background: var(--sun-soft); color: var(--sun-ink); font-size: 13px; line-height: 1.5; }
+.channel-form-stacked { display: grid; gap: 6px; }
+.channel-actions .button svg { margin-right: 2px; }
+.form-message.is-info { background: var(--sunken); color: var(--ink-2); }
+.form-message p { margin: 0; }
+.message-detail { margin-top: 6px; font-size: 12.5px; }
+.message-detail summary { cursor: pointer; font-weight: 560; }
+.message-detail p { margin-top: 4px; overflow-wrap: anywhere; opacity: .85; }
 .soon-badge { padding: 3px 9px; border-radius: 999px; background: var(--sunken); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 
 .default-sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; color: var(--ink-2); font-size: 14px; }
@@ -638,7 +648,7 @@ html[data-theme='dark'] .switch-thumb { background: var(--ink); }
   .composer-line .button-primary { padding: 0 12px; }
   .composer-fields { grid-template-columns: minmax(0, 1fr); }
   .composer-reminder { grid-template-columns: minmax(0, 1fr); }
-  .channel > .channel-note, .channel > .channel-actions, .channel > .channel-form, .channel > .form-message { margin-left: 0; }
+  .channel > .channel-note, .channel > .channel-actions, .channel > .channel-form, .channel > .form-message, .channel > .channel-callout { margin-left: 0; }
   .default-sentence select { flex: 1 1 100%; }
   .delivery-list li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .task-panel, .calendar { border-radius: var(--radius-m); }

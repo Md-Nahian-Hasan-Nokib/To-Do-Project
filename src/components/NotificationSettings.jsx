@@ -14,7 +14,34 @@ function Switch({ checked, onChange, disabled, labelledBy }) {
 
 function Message({ value }) {
   if (!value) return null;
-  return <p className={`form-message ${value.tone === 'error' ? 'is-error' : 'is-success'}`} role={value.tone === 'error' ? 'alert' : 'status'}>{value.text}</p>;
+  return <div className={`form-message ${value.tone === 'error' ? 'is-error' : value.tone === 'info' ? 'is-info' : 'is-success'}`} role={value.tone === 'error' ? 'alert' : 'status'}>
+    <p>{value.text}</p>
+    {value.detail && <details className="message-detail"><summary>Technical details</summary><p>{value.detail}</p></details>}
+  </div>;
+}
+
+// Errors about the server's mail setup (provider, credentials, configuration) are not something the
+// person can fix, so they get a plain explanation, with the original text kept under "Technical details".
+const SERVER_EMAIL_PROBLEM = /not configured|mail server|refused the login|rejected the email|brevo|resend|smtp|email_|server couldn’t complete|did not answer|could not reach|can’t send from|sending stopped/i;
+const emailError = (text) => (SERVER_EMAIL_PROBLEM.test(text)
+  ? { tone: 'error', text: 'The email couldn’t be sent because of a problem on our side, not with your address. Try again later.', detail: text }
+  : { tone: 'error', text });
+
+/** Seconds left on a cooldown, and a function to start one. */
+function useCooldown() {
+  const [until, setUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!until) return undefined;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= until) { clearInterval(timer); setUntil(0); }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [until]);
+  const start = (seconds) => { const current = Date.now(); setNow(current); setUntil(current + seconds * 1000); };
+  return [until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0, start];
 }
 
 const formatWhen = (value) => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -32,6 +59,9 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
   const [phoneInput, setPhoneInput] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState('');
+  const [emailCooldown, startEmailCooldown] = useCooldown();
+  const [smsCooldown, startSmsCooldown] = useCooldown();
+  const [confirmCooldown, startConfirmCooldown] = useCooldown();
   const savedTimer = useRef(null);
   const browserZone = browserTimeZone();
 
@@ -53,12 +83,29 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
   };
 
   const sendTest = async (channel) => {
-    const setMessage = channel === 'email' ? setEmailMessage : setSmsMessage;
+    const isEmail = channel === 'email';
+    const setMessage = isEmail ? setEmailMessage : setSmsMessage;
+    const startCooldown = isEmail ? startEmailCooldown : startSmsCooldown;
     setBusy(`test-${channel}`); setMessage(null);
-    const { data, error } = await callNotificationContact('send-test', { channel });
+    const { data, error, status, retryAfter } = await callNotificationContact('send-test', { channel });
     setBusy('');
-    if (error || !data?.sent) setMessage({ tone: 'error', text: error || data?.error || 'The test couldn’t be sent.' });
-    else setMessage({ tone: 'success', text: channel === 'email' ? `Test email sent to ${email}. It can take a minute to arrive. Check spam if you don’t see it.` : 'Test text sent. It can take a minute to arrive.' });
+    if (status === 429) {
+      startCooldown(retryAfter || 60);
+      setMessage({ tone: 'info', text: 'A test was sent less than a minute ago. You can send another when the button is ready.' });
+      return;
+    }
+    if (error || !data?.sent) { const text = error || data?.error || 'The test couldn’t be sent.'; setMessage(isEmail ? emailError(text) : { tone: 'error', text }); return; }
+    startCooldown(60);
+    setMessage({ tone: 'success', text: isEmail ? `Test email sent to ${email}. It usually arrives within a minute. If you don’t see it, check Spam or Promotions.` : 'Test text sent. It can take a minute to arrive.' });
+  };
+
+  const resendConfirmation = async () => {
+    setBusy('confirm-email'); setEmailMessage(null);
+    const { error } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: window.location.origin } });
+    setBusy('');
+    if (error) { setEmailMessage({ tone: 'error', text: error.message || 'The confirmation email couldn’t be sent. Try again in a minute.' }); return; }
+    startConfirmCooldown(60);
+    setEmailMessage({ tone: 'success', text: `We sent a new confirmation link to ${email}. Open it, then come back here.` });
   };
 
   const changeEmail = async (event) => {
@@ -70,7 +117,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
     setBusy('');
     if (error) { setEmailMessage({ tone: 'error', text: error.message || 'The email address couldn’t be changed.' }); return; }
     setChangingEmail(false); setNewEmail('');
-    setEmailMessage({ tone: 'success', text: `Open the link we sent to ${value} to confirm. Until then, reminders keep going to ${email}.` });
+    setEmailMessage({ tone: 'success', text: `We sent a link to ${value}. Open it to finish the change. Until then, reminders and sign-in keep using ${email}.` });
   };
 
   const sendCode = async (event) => {
@@ -126,19 +173,31 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
             <span className="settings-icon"><Mail size={17} aria-hidden="true" /></span>
             <div className="settings-copy">
               <h4 id="settings-email-title">Email reminders</h4>
-              <p>{emailConfirmed ? <strong>{email}</strong> : <>Confirm <strong>{email}</strong> first, using the link we emailed you.</>}</p>
+              <p><strong>{email}</strong> {emailConfirmed ? <span className="verified-badge">Confirmed</span> : <span className="pending-badge">Not confirmed</span>}</p>
             </div>
             <Switch checked={settings.email_enabled} labelledBy="settings-email-title" disabled={savingField === 'email'} onChange={(value) => save({ email_enabled: value, default_channel: !value && settings.default_channel === 'both' ? 'sms' : settings.default_channel }, 'email', setEmailMessage)} />
           </div>
-          {emailUnavailable && <p className="channel-note">Email isn’t set up on this server yet, so email reminders can’t be delivered.</p>}
-          {changingEmail ? <form className="channel-form" onSubmit={changeEmail}>
-            <label className="visually-hidden" htmlFor="settings-new-email">New email address</label>
-            <input id="settings-new-email" type="email" autoComplete="email" maxLength={254} value={newEmail} onChange={(event) => setNewEmail(event.target.value)} placeholder="new@example.com" autoFocus />
-            <button type="submit" className="button button-primary button-sm" disabled={!newEmail.trim() || busy === 'email'}>{busy === 'email' ? 'Sending…' : 'Confirm new email'}</button>
-            <button type="button" className="button button-ghost button-sm" onClick={() => setChangingEmail(false)}>Cancel</button>
+          {!emailConfirmed && <div className="channel-callout">
+            <p>Confirm this address before reminders can be sent to it. Open the link we emailed you when you signed up.</p>
+            <button type="button" className="button button-quiet button-sm" onClick={resendConfirmation} disabled={busy === 'confirm-email' || confirmCooldown > 0}>
+              {busy === 'confirm-email' ? 'Sending…' : confirmCooldown > 0 ? `Sent. Resend in ${confirmCooldown}s` : 'Resend confirmation link'}
+            </button>
+          </div>}
+          {emailConfirmed && !settings.email_enabled && !settings.sms_enabled && <p className="channel-note">All reminders are off. Turn on email reminders to get them.</p>}
+          {emailUnavailable && <p className="channel-note">Email reminders are temporarily unavailable. Your settings are saved and will work once it’s fixed.</p>}
+          {changingEmail ? <form className="channel-form channel-form-stacked" onSubmit={changeEmail}>
+            <label className="field-label" htmlFor="settings-new-email">New email address</label>
+            <p className="settings-note">This also changes the email you sign in with. Nothing changes until you open the link we send to the new address.</p>
+            <div className="channel-form">
+              <input id="settings-new-email" type="email" autoComplete="email" maxLength={254} value={newEmail} onChange={(event) => setNewEmail(event.target.value)} placeholder="name@example.com" autoFocus />
+              <button type="submit" className="button button-primary button-sm" disabled={!newEmail.trim() || newEmail.trim().toLowerCase() === (email || '').toLowerCase() || busy === 'email'}>{busy === 'email' ? 'Sending…' : 'Send link'}</button>
+              <button type="button" className="button button-ghost button-sm" onClick={() => setChangingEmail(false)}>Cancel</button>
+            </div>
           </form> : <div className="channel-actions">
-            {settings.email_enabled && emailConfirmed && <button type="button" className="text-button" onClick={() => sendTest('email')} disabled={busy === 'test-email'}><Send size={13} aria-hidden="true" />{busy === 'test-email' ? 'Sending…' : 'Send test email'}</button>}
-            <button type="button" className="text-button text-button-muted" onClick={() => { setChangingEmail(true); setEmailMessage(null); }}>Use a different email</button>
+            {settings.email_enabled && emailConfirmed && <button type="button" className="button button-quiet button-sm" onClick={() => sendTest('email')} disabled={busy === 'test-email' || emailCooldown > 0}>
+              <Send size={13} aria-hidden="true" />{busy === 'test-email' ? 'Sending…' : emailCooldown > 0 ? `Send again in ${emailCooldown}s` : 'Send test email'}
+            </button>}
+            <button type="button" className="text-button text-button-muted" onClick={() => { setChangingEmail(true); setEmailMessage(null); }}>Change email</button>
           </div>}
           <Message value={emailMessage} />
         </li>
@@ -168,7 +227,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
             <button type="button" className="button button-ghost button-sm" onClick={() => { setPhoneStep('enter'); setSmsMessage(null); }}>Change number</button>
           </form>}
           {hasPhone && phoneStep === 'idle' && <div className="channel-actions">
-            {settings.sms_enabled && <button type="button" className="text-button" onClick={() => sendTest('sms')} disabled={busy === 'test-sms'}><Send size={13} aria-hidden="true" />{busy === 'test-sms' ? 'Sending…' : 'Send test text'}</button>}
+            {settings.sms_enabled && <button type="button" className="button button-quiet button-sm" onClick={() => sendTest('sms')} disabled={busy === 'test-sms' || smsCooldown > 0}><Send size={13} aria-hidden="true" />{busy === 'test-sms' ? 'Sending…' : smsCooldown > 0 ? `Send again in ${smsCooldown}s` : 'Send test text'}</button>}
             <button type="button" className="text-button text-button-muted" onClick={() => { setPhoneStep('enter'); setSmsMessage(null); }}>Change number</button>
             <button type="button" className="text-button is-danger" onClick={removePhone} disabled={busy === 'remove'}>Remove</button>
           </div>}

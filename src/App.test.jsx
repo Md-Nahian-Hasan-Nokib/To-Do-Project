@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   signIn: vi.fn(),
   resetPassword: vi.fn(),
   updateUser: vi.fn(),
+  resend: vi.fn(),
   signOut: vi.fn(),
   from: vi.fn(),
   rpc: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('./supabaseClient', () => ({
     signInWithPassword: mocks.signIn,
     resetPasswordForEmail: mocks.resetPassword,
     updateUser: mocks.updateUser,
+    resend: mocks.resend,
     signOut: mocks.signOut,
   },
   from: mocks.from,
@@ -284,6 +286,53 @@ describe('Daylight account access', () => {
 
     expect(await within(dialog).findByText('Saved')).toBeInTheDocument();
     expect(mocks.rpc).toHaveBeenCalledWith('save_my_notification_settings', { p_email_enabled: true, p_sms_enabled: false, p_default_channel: 'email', p_default_offset_minutes: 60, p_timezone: 'UTC' });
+  });
+
+  it('explains a server-side email problem without blaming the address, keeping the details', async () => {
+    configureWorkspace([]);
+    const serviceStatus = { data: { email: { configured: true }, sms: { configured: false } }, error: null };
+    mocks.invoke.mockImplementation((name, { body }) => Promise.resolve(body.action === 'send-test'
+      ? { data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 502, json: async () => ({ sent: false, error: 'The mail server refused the login (535). For Gmail, use an App Password and check SMTP_USER.' }) } } }
+      : serviceStatus));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Send test email' }));
+
+    expect(await within(dialog).findByText(/problem on our side, not with your address/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Technical details')).toBeInTheDocument();
+    expect(within(dialog).getByText(/refused the login \(535\)/)).toBeInTheDocument();
+  });
+
+  it('counts down instead of erroring when a test was sent moments ago', async () => {
+    configureWorkspace([]);
+    const serviceStatus = { data: { email: { configured: true }, sms: { configured: false } }, error: null };
+    mocks.invoke.mockImplementation((name, { body }) => Promise.resolve(body.action === 'send-test'
+      ? { data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 429, json: async () => ({ error: 'Wait a minute before sending another test.', retryAfter: 45 }) } } }
+      : serviceStatus));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Send test email' }));
+
+    expect(await within(dialog).findByRole('button', { name: /Send again in 4\ds/ })).toBeDisabled();
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('lets an unconfirmed account resend its confirmation link', async () => {
+    configureWorkspace([]);
+    mocks.getSession.mockResolvedValue({ data: { session: { user: { id: 'user-1', email: 'person@example.com', email_confirmed_at: null } } } });
+    mocks.resend.mockResolvedValue({ error: null });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Notification settings' });
+    expect(await within(dialog).findByText('Not confirmed')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Send test email' })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Resend confirmation link' }));
+
+    expect(await within(dialog).findByText(/We sent a new confirmation link to person@example.com/)).toBeInTheDocument();
+    expect(mocks.resend).toHaveBeenCalledWith(expect.objectContaining({ type: 'signup', email: 'person@example.com' }));
+    expect(within(dialog).getByRole('button', { name: /Resend in \d+s/ })).toBeDisabled();
   });
 
   it('opens the task linked from a reminder email', async () => {
