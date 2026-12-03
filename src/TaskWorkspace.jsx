@@ -380,7 +380,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   };
   const chooseWorkspace = (id) => { setWorkspaceChoice(id); setCategoryFilter(''); setDetailsTaskId(null); };
 
+  const reportPushError = (message) => { setError(message); setPushError(message); };
   const toggleReminders = async () => {
+    setPushError('');
     if (remindersEnabled) {
       const registration = await navigator.serviceWorker.getRegistration('/');
       const subscription = await registration?.pushManager.getSubscription();
@@ -393,12 +395,12 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       return;
     }
     if (!VAPID_PUBLIC_KEY || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      setError('Push reminders need VITE_VAPID_PUBLIC_KEY in .env.local and a browser that supports push notifications.');
+      reportPushError('Push reminders need VITE_VAPID_PUBLIC_KEY in .env.local and a browser that supports push notifications.');
       return;
     }
     const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
     if (permission !== 'granted') {
-      setError('Notifications are blocked. Allow them in your browser’s site settings to turn on reminders.');
+      reportPushError('Notifications are blocked. Allow them in your browser’s site settings to turn on reminders.');
       return;
     }
     let pushStage = 'browser permission';
@@ -418,17 +420,17 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       pushStage = 'saving the subscription in Supabase';
       const { error: saveError } = await supabase.from('push_subscriptions').upsert({ endpoint: subscription.endpoint, subscription: subscription.toJSON() }, { onConflict: 'endpoint' });
       if (saveError) throw saveError;
-      setError('');
+      setError(''); setPushError('');
       setRemindersEnabled(true);
       setNotice('Reminders on. You’ll get a notification when a task is due.');
     } catch (pushError) {
       const detail = `${pushError?.name || ''} ${pushError?.message || ''}`;
-      if (/NotAllowedError/i.test(detail)) setError('Your browser blocked push notifications. Allow notifications for this site in browser settings, then retry.');
-      else if (/InvalidAccessError|applicationServerKey|VAPID/i.test(detail)) setError('The VAPID public key was rejected. Check VITE_VAPID_PUBLIC_KEY in .env.local, then restart Vite.');
-      else if (/42P01|PGRST205|push_subscriptions|permission denied|42501/i.test(detail)) setError('Supabase couldn’t save your push subscription. Run the latest supabase/schema.sql in the Supabase SQL Editor, then retry.');
-      else if (pushError?.name === 'AbortError' && pushStage === 'browser push subscription') setError('Your browser’s push service stopped the subscription before Supabase was contacted. Open Daylight in a regular Chrome or Edge tab (not an IDE preview or private window), allow notifications, and retry.');
-      else if (pushError?.name === 'AbortError') setError(`The browser stopped while ${pushStage}. Check your connection, then retry.`);
-      else setError(`Push setup failed while ${pushStage} (${pushError?.name || 'unknown error'}). Check the latest Supabase schema, then retry.`);
+      if (/NotAllowedError/i.test(detail)) reportPushError('Your browser blocked push notifications. Allow notifications for this site in browser settings, then retry.');
+      else if (/InvalidAccessError|applicationServerKey|VAPID/i.test(detail)) reportPushError('The VAPID public key was rejected. Check VITE_VAPID_PUBLIC_KEY in .env.local, then restart Vite.');
+      else if (/42P01|PGRST205|push_subscriptions|permission denied|42501/i.test(detail)) reportPushError('Supabase couldn’t save your push subscription. Run the latest supabase/schema.sql in the Supabase SQL Editor, then retry.');
+      else if (pushError?.name === 'AbortError' && pushStage === 'browser push subscription') reportPushError('Your browser’s push service stopped the subscription before Supabase was contacted. Open Daylight in a regular Chrome or Edge tab (not an IDE preview or private window), allow notifications, and retry.');
+      else if (pushError?.name === 'AbortError') reportPushError(`The browser stopped while ${pushStage}. Check your connection, then retry.`);
+      else reportPushError(`Push setup failed while ${pushStage} (${pushError?.name || 'unknown error'}). Check the latest Supabase schema, then retry.`);
     }
   };
 
