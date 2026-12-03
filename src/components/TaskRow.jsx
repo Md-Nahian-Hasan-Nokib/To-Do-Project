@@ -1,5 +1,8 @@
-import { CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Tag, Trash2, X } from 'lucide-react';
-import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey } from '../lib/taskUtils';
+import { useState } from 'react';
+import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Tag, Trash2, X } from 'lucide-react';
+import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey, toLocalDateTime } from '../lib/taskUtils';
+import { STATUS_LABELS, reminderChoice, reminderColumns, reminderSummary } from '../lib/reminders';
+import ReminderFields from './ReminderFields';
 
 const PRIORITIES = [{ id: 'low', label: 'Low' }, { id: 'normal', label: 'Normal' }, { id: 'high', label: 'High' }];
 const REPEAT_LABEL = { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
@@ -27,7 +30,44 @@ function DueControl({ task, due, now }) {
   </button>;
 }
 
-function TaskDetails({ task, details, organization }) {
+const formatWhen = (value) => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+function deliveryLine(item) {
+  const via = item.channel === 'sms' ? 'SMS' : 'Email';
+  if (item.status === 'sent') return `${via} sent ${formatWhen(item.sent_at || item.scheduled_at)}${item.recipient ? ` to ${item.recipient}` : ''}`;
+  if (item.status === 'failed') return `${via} not delivered: ${item.last_error || 'unknown error'}`;
+  if (item.status === 'processing') return `${via} sending now`;
+  if (item.attempt_count > 0) return `${via} retrying after a failed attempt`;
+  return `${via} scheduled for ${formatWhen(item.scheduled_at)}`;
+}
+
+function TaskReminder({ task, reminders }) {
+  const [choice, setChoice] = useState(() => reminderChoice(task));
+  const [customAt, setCustomAt] = useState(() => toLocalDateTime(task.reminder_at));
+  const [channel, setChannel] = useState(task.reminder_channel || 'default');
+  const [saving, setSaving] = useState(false);
+  const saved = { choice: reminderChoice(task), customAt: toLocalDateTime(task.reminder_at), channel: task.reminder_channel || 'default' };
+  const dirty = choice !== saved.choice || channel !== saved.channel || (choice === 'custom' && customAt !== saved.customAt);
+  const invalid = choice === 'custom' && !customAt;
+  const history = (reminders.byTask.get(task.id) || []).filter((item) => item.status !== 'cancelled').slice(0, 4);
+
+  const save = async () => {
+    setSaving(true);
+    await reminders.onSave(task, reminderColumns(choice, customAt, choice === 'none' ? 'default' : channel));
+    setSaving(false);
+  };
+
+  return <div className="task-reminder">
+    <ReminderFields idPrefix={`task-${task.id}`} choice={choice} onChoice={setChoice} customAt={customAt} onCustomAt={setCustomAt} channel={channel} onChannel={setChannel}
+      hasDue={Boolean(task.due_at)} settings={reminders.settings} email={reminders.email} onOpenSettings={reminders.onOpenSettings} />
+    {dirty && <button type="button" className="button button-primary button-sm" onClick={save} disabled={saving || invalid}>{saving ? 'Saving…' : choice === 'none' ? 'Turn off reminder' : 'Save reminder'}</button>}
+    {history.length > 0 && <ul className="reminder-history" aria-label="Reminder delivery">
+      {history.map((item) => <li key={item.id} className={`status-${item.status}`}><span className="visually-hidden">{STATUS_LABELS[item.status]}: </span>{deliveryLine(item)}</li>)}
+    </ul>}
+  </div>;
+}
+
+function TaskDetails({ task, details, organization, reminders }) {
   const doneSteps = details.subtasks.filter((item) => item.completed).length;
   const categoryValue = organization.categoryDraft ?? task.category ?? '';
   return <div className="task-details" id={`details-${task.id}`}>
@@ -66,6 +106,7 @@ function TaskDetails({ task, details, organization }) {
           <span className="field-label">Category</span>
           <input aria-label={`Category for ${task.title}`} list="task-category-options" maxLength={32} value={categoryValue} placeholder="None" onChange={(event) => organization.onCategoryDraft(event.target.value)} onBlur={(event) => organization.onCategoryBlur(task, event.target.value)} />
         </label>
+        {reminders && !task.completed && <TaskReminder key={`${task.reminder_mode}-${task.reminder_offset_minutes}-${task.reminder_at}-${task.reminder_channel}`} task={task} reminders={reminders} />}
         <dl className="task-facts">
           {task.repeat_rule && task.repeat_rule !== 'none' && <><dt>Repeats</dt><dd>{REPEAT_LABEL[task.repeat_rule] || task.repeat_rule}</dd></>}
           {task.created_at && <><dt>Added</dt><dd>{new Date(task.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</dd></>}
@@ -79,14 +120,24 @@ function TaskDetails({ task, details, organization }) {
   </div>;
 }
 
-export default function TaskRow({ task, now, onToggle, onDelete, due, details, organization, style }) {
+function ReminderMeta({ task, latest }) {
+  const summary = reminderSummary(task);
+  if (latest?.status === 'failed') return <span className="meta meta-reminder-failed" title={latest.last_error || undefined}><BellOff size={12} aria-hidden="true" />Reminder failed</span>;
+  if (latest?.status === 'sent') return <span className="meta"><Bell size={12} aria-hidden="true" />Reminder sent</span>;
+  if (!summary || task.completed) return null;
+  return <span className="meta"><Bell size={12} aria-hidden="true" /><span className="visually-hidden">Reminder </span>{summary}</span>;
+}
+
+export default function TaskRow({ task, now, onToggle, onDelete, due, details, organization, reminders, style }) {
   const open = details.openId === task.id;
   const steps = Array.isArray(task.subtasks) ? task.subtasks : [];
   const doneSteps = steps.filter((item) => item.completed).length;
   const priority = task.priority || 'normal';
-  const hasMeta = priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes;
+  const latestReminder = reminders?.byTask.get(task.id)?.find((item) => item.status !== 'cancelled');
+  const hasReminder = (task.reminder_mode && task.reminder_mode !== 'none' && !task.completed) || latestReminder;
+  const hasMeta = priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes || hasReminder;
 
-  return <article className={`task-row ${task.completed ? 'is-complete' : ''} ${open ? 'is-open' : ''} priority-${priority}`} style={style}>
+  return <article className={`task-row ${task.completed ? 'is-complete' : ''} ${open ? 'is-open' : ''} priority-${priority}`} style={style} id={`task-${task.id}`}>
     <div className="task-line">
       <TaskCheck task={task} onToggle={onToggle} />
       <div className="task-main">
@@ -98,6 +149,7 @@ export default function TaskRow({ task, now, onToggle, onDelete, due, details, o
           {task.repeat_rule && task.repeat_rule !== 'none' && <span className="meta"><Repeat size={12} aria-hidden="true" />{REPEAT_LABEL[task.repeat_rule] || task.repeat_rule}</span>}
           {steps.length > 0 && <span className="meta"><ListChecks size={12} aria-hidden="true" />{doneSteps}/{steps.length}</span>}
           {task.notes && <span className="meta" title="Has notes"><NotebookText size={12} aria-hidden="true" /><span className="visually-hidden">Has notes</span></span>}
+          {hasReminder && <ReminderMeta task={task} latest={latestReminder} />}
         </div>}
       </div>
       <div className="task-due"><DueControl task={task} due={due} now={now} /></div>
@@ -106,7 +158,7 @@ export default function TaskRow({ task, now, onToggle, onDelete, due, details, o
         <button type="button" className="icon-button task-delete" onClick={() => onDelete(task)} aria-label={`Delete ${task.title}`} title="Delete task"><Trash2 size={16} aria-hidden="true" /></button>
       </div>
     </div>
-    {open && <TaskDetails task={task} details={details} organization={organization} />}
+    {open && <TaskDetails task={task} details={details} organization={organization} reminders={reminders} />}
   </article>;
 }
 
