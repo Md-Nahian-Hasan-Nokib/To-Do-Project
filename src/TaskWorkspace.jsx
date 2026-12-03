@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, BellOff, CalendarDays, CircleCheck, Columns3, Copy, List, Menu, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, UserPlus, Users, X } from 'lucide-react';
+import { Bell, BellOff, BellRing, CalendarDays, CircleCheck, Columns3, Copy, List, Menu, Plus, RefreshCw, Search, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, UserPlus, Users, X } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import {
-  TASK_COLUMNS, greetingFor, groupTasks, isDueOn, isNetworkFailure, isOverdue, localDateKey, nextOccurrence,
+  REMINDER_COLUMNS, TASK_COLUMNS, greetingFor, groupTasks, isDueOn, isNetworkFailure, isOverdue, localDateKey, nextOccurrence,
   readQueuedChanges, readStoredTasks, taskCacheKey, taskQueueKey, toLocalDateTime, vapidKeyBytes, withQueuedChanges,
 } from './lib/taskUtils';
+import { DEFAULT_SETTINGS, browserTimeZone, reminderColumns, scheduleMessage } from './lib/reminders';
+import ReminderFields from './components/ReminderFields';
+import NotificationSettings from './components/NotificationSettings';
 import { ThemeToggle } from './components/Brand';
 import Sidebar from './components/Sidebar';
 import AccountMenu from './components/AccountMenu';
@@ -16,6 +19,33 @@ import Dialog from './components/Dialog';
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY || '';
 const FILTER_TITLES = { all: 'All tasks', active: 'Open', today: 'Due today', overdue: 'Overdue', completed: 'Completed' };
 const PRIORITY_OPTIONS = [{ id: 'low', label: 'Low' }, { id: 'normal', label: 'Normal' }, { id: 'high', label: 'High' }];
+
+const PENDING_LINK_KEY = 'daylight-pending-link';
+
+/** Links from reminder emails: ?task=<id> opens that task, ?settings=notifications opens settings. */
+function readPendingLink() {
+  const params = new URLSearchParams(window.location.search);
+  let link = { task: params.get('task'), settings: params.get('settings') };
+  if (link.task || link.settings) {
+    params.delete('task'); params.delete('settings');
+    const query = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+  } else {
+    try { link = JSON.parse(window.localStorage.getItem(PENDING_LINK_KEY) || '{}'); } catch { link = {}; }
+  }
+  try { window.localStorage.removeItem(PENDING_LINK_KEY); } catch { /* Nothing stored. */ }
+  return { task: /^[0-9a-f-]{36}$/i.test(link.task || '') ? link.task : null, settings: link.settings === 'notifications' };
+}
+
+/** Next instance of a repeating task keeps its reminder; a custom reminder moves with the due date. */
+function repeatedReminder(task, nextDueAt) {
+  const columns = { reminder_mode: task.reminder_mode || 'none', reminder_offset_minutes: task.reminder_offset_minutes ?? null, reminder_at: null, reminder_channel: task.reminder_channel || 'default' };
+  if (columns.reminder_mode === 'custom') {
+    if (task.reminder_at && task.due_at) columns.reminder_at = new Date(new Date(task.reminder_at).getTime() + (new Date(nextDueAt) - new Date(task.due_at))).toISOString();
+    else columns.reminder_mode = 'none';
+  }
+  return columns;
+}
 
 function isTypingTarget(target) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
@@ -75,6 +105,15 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [editingDueValue, setEditingDueValue] = useState('');
   const [savingDueTaskId, setSavingDueTaskId] = useState(null);
   const [remindersEnabled, setRemindersEnabled] = useState(false);
+  const [pushError, setPushError] = useState('');
+  const [notificationSettings, setNotificationSettings] = useState(() => ({ ...DEFAULT_SETTINGS, timezone: browserTimeZone() }));
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [reminderRows, setReminderRows] = useState([]);
+  const [notificationDialog, setNotificationDialog] = useState(false);
+  const [addReminder, setAddReminder] = useState(null);
+  const [addReminderAt, setAddReminderAt] = useState('');
+  const [addReminderChannel, setAddReminderChannel] = useState('default');
+  const [pendingLink, setPendingLink] = useState(readPendingLink);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(() => readStoredTasks(session.user.id).length === 0);
   const [busy, setBusy] = useState(false);
