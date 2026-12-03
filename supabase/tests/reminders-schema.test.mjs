@@ -31,7 +31,7 @@ await db.exec(readFileSync(schemaPath, 'utf8'));
 // Running the migration twice must succeed (the project re-runs it after every pull).
 await db.exec(readFileSync(schemaPath, 'utf8'));
 check('schema.sql applies twice without errors', true);
-await db.exec(`grant all on all tables in schema public to service_role;`);
+// No extra grants here: the schema itself must give the service role what the Edge Functions use.
 
 const U1 = '11111111-1111-1111-1111-111111111111';
 const U2 = '22222222-2222-2222-2222-222222222222';
@@ -149,6 +149,20 @@ check('the owner can change reminder settings on their task, which reschedules i
 await db.exec(`select public.remove_my_phone();`);
 const afterRemove = await one(`select phone_e164, sms_enabled, default_channel from public.notification_settings`);
 check('removing the phone turns SMS off', afterRemove.phone_e164 === null && afterRemove.sms_enabled === false && afterRemove.default_channel === 'email', JSON.stringify(afterRemove));
+await db.exec(`reset role;`);
+
+// 15. The service role (used by the Edge Functions) has the table access the functions need
+await db.exec(`set role service_role;`);
+try {
+  await db.exec(`select phone_e164, phone_verified_at, last_test_sent_at from public.notification_settings limit 1`);
+  await db.exec(`update public.notification_settings set last_test_sent_at = now() where user_id = '${U1}'`);
+  await db.exec(`insert into public.notification_settings (user_id, last_test_sent_at) values ('${U2}', now()) on conflict (user_id) do update set last_test_sent_at = excluded.last_test_sent_at`);
+  await db.exec(`insert into public.phone_verifications (user_id, phone_e164, code_hash, code_salt, expires_at) values ('${U1}', '+8801712345678', 'h', 's', now() + interval '10 minutes')`);
+  await db.exec(`update public.phone_verifications set attempts = 1 where user_id = '${U1}'; delete from public.phone_verifications where user_id = '${U1}'`);
+  await db.exec(`update public.task_reminders set updated_at = now() where task_id = '${t9}'`);
+  await db.exec(`select * from public.claim_due_reminders(5)`);
+  check('the service role can read and write the tables the Edge Functions use', true);
+} catch (error) { check('the service role can read and write the tables the Edge Functions use', false, error.message); }
 await db.exec(`reset role;`);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');

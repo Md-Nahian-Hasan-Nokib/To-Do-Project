@@ -265,7 +265,8 @@ describe('Daylight account access', () => {
     expect(await within(dialog).findByRole('switch', { name: 'Email reminders' })).toHaveAttribute('aria-checked', 'true');
     expect(within(dialog).getByRole('switch', { name: 'SMS reminders' })).toBeDisabled();
     expect(within(dialog).getByText('person@example.com')).toBeInTheDocument();
-    expect(await within(dialog).findByText(/SMS isn’t set up on this server yet/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Text reminders aren’t available yet/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Mobile number')).not.toBeInTheDocument();
     expect(within(dialog).getByText('Renew passport')).toBeInTheDocument();
     expect(within(dialog).getByText('Failed')).toBeInTheDocument();
     expect(within(dialog).getByText(/domain not verified/)).toBeInTheDocument();

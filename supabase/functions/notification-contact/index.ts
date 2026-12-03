@@ -49,8 +49,14 @@ Deno.serve(async (request) => {
       default: return problem('Unknown action.');
     }
   } catch (error) {
-    console.error(JSON.stringify({ event: 'notification_contact.error', action: body.action, error: sanitizeError(error instanceof Error ? error.message : String(error)) }));
-    return problem('Something went wrong. Try again in a moment.', 500);
+    // Database errors from supabase-js are plain objects with code/message, not Error instances.
+    const detail = error as { code?: string; message?: string };
+    const code = typeof detail?.code === 'string' ? detail.code : 'unknown';
+    const message = sanitizeError(detail?.message || String(error));
+    console.error(JSON.stringify({ event: 'notification_contact.error', action: body.action, code, error: message }));
+    const hint = code === '42501' ? ' The server role lacks table permissions: run the latest supabase/schema.sql.'
+      : code === 'PGRST205' || code === '42P01' ? ' A table is missing: run the latest supabase/schema.sql.' : '';
+    return problem(`The server couldn’t complete this (error ${code}).${hint}`, 500);
   }
 });
 
@@ -139,12 +145,14 @@ async function sendTest(supabase: SupabaseClient, user: User, channel: unknown) 
   if (channel === 'email' && (!user.email || !user.email_confirmed_at || !isValidEmail(user.email))) return problem('Confirm your account email address first.');
   if (channel === 'sms' && (!settings?.phone_e164 || !settings.phone_verified_at)) return problem('Verify a phone number first.');
 
-  // Claim the test slot atomically so repeated clicks cannot send a burst of messages.
-  const cutoff = new Date(Date.now() - TEST_INTERVAL_MS).toISOString();
+  // Claim the test slot with a compare-and-set on the previous value, so repeated clicks cannot
+  // send a burst of messages: only one request can move last_test_sent_at from the value it read.
   const nowIso = new Date().toISOString();
   if (settings) {
-    const { data: claimed, error } = await supabase.from('notification_settings').update({ last_test_sent_at: nowIso })
-      .eq('user_id', user.id).or(`last_test_sent_at.is.null,last_test_sent_at.lt."${cutoff}"`).select('user_id');
+    const previous = settings.last_test_sent_at as string | null;
+    if (previous && Date.now() - new Date(previous).getTime() < TEST_INTERVAL_MS) return problem('Wait a minute before sending another test.', 429);
+    const update = supabase.from('notification_settings').update({ last_test_sent_at: nowIso }).eq('user_id', user.id);
+    const { data: claimed, error } = await (previous ? update.eq('last_test_sent_at', previous) : update.is('last_test_sent_at', null)).select('user_id');
     if (error) throw error;
     if (!claimed?.length) return problem('Wait a minute before sending another test.', 429);
   } else {

@@ -478,6 +478,15 @@ $$;
 revoke all on function public.claim_due_reminders(integer) from public, anon, authenticated;
 grant execute on function public.claim_due_reminders(integer) to service_role;
 
+-- The Edge Functions use the service role. Grant it exactly what they need instead of relying on
+-- project default privileges, which newer Supabase projects no longer add to public tables.
+grant usage on schema public to service_role;
+grant select, insert, update on public.notification_settings to service_role;
+grant select, insert, update, delete on public.phone_verifications to service_role;
+grant select, update on public.task_reminders to service_role;
+grant select on public.tasks, public.push_subscriptions to service_role;
+grant delete on public.push_subscriptions to service_role;
+
 -- Keep already-open clients up to date when the Supabase Realtime extension is enabled.
 do $$
 begin

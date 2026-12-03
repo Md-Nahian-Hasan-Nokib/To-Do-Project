@@ -133,17 +133,17 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
         <span className="settings-icon"><MessageSquare size={17} aria-hidden="true" /></span>
         <div className="settings-copy">
           <h3 id="settings-sms-title">SMS reminders</h3>
-          <p>{hasPhone ? <>Sent to <strong>{formatPhone(settings.phone_e164)}</strong> <span className="verified-badge">Verified</span></> : 'Add and verify a mobile number to get text reminders.'}</p>
+          <p>{hasPhone ? <>Sent to <strong>{formatPhone(settings.phone_e164)}</strong> <span className="verified-badge">Verified</span></> : smsUnavailable ? 'Not available yet.' : 'Add and verify a mobile number to get text reminders.'}</p>
         </div>
         <Switch checked={settings.sms_enabled} labelledBy="settings-sms-title" disabled={!hasPhone || savingField === 'sms'} onChange={(value) => save({ sms_enabled: value, default_channel: value ? settings.default_channel : 'email' }, 'sms', setSmsMessage)} />
       </div>
-      {smsUnavailable && <p className="settings-note">SMS isn’t set up on this server yet. Phone numbers can be verified once an SMS provider is configured.</p>}
+      {smsUnavailable && !hasPhone && <p className="settings-note">Text reminders aren’t available yet. They can be turned on once an SMS provider is connected to this server.</p>}
       {phoneStep === 'verified' && hasPhone && <div className="settings-actions">
         <button type="button" className="button button-quiet button-sm" onClick={() => sendTest('sms')} disabled={!settings.sms_enabled || busy === 'test-sms'}><Send size={14} aria-hidden="true" />{busy === 'test-sms' ? 'Sending…' : 'Send test SMS'}</button>
         <button type="button" className="text-button" onClick={() => { setPhoneStep('enter'); setSmsMessage(null); }}>Change number</button>
         <button type="button" className="text-button is-danger" onClick={removePhone} disabled={busy === 'remove'}>Remove</button>
       </div>}
-      {phoneStep === 'enter' && <form className="settings-inline-form" onSubmit={sendCode}>
+      {phoneStep === 'enter' && !smsUnavailable && <form className="settings-inline-form" onSubmit={sendCode}>
         <label className="visually-hidden" htmlFor="settings-phone">Mobile number</label>
         <input id="settings-phone" type="tel" autoComplete="tel" inputMode="tel" maxLength={20} value={phoneInput} onChange={(event) => setPhoneInput(event.target.value)} placeholder={service?.sms?.bangladeshOnly ? '01XXXXXXXXX' : '+8801XXXXXXXXX'} disabled={smsUnavailable} />
         <button type="submit" className="button button-primary button-sm" disabled={!phoneInput.trim() || busy === 'code' || smsUnavailable}>{busy === 'code' ? 'Sending code…' : 'Send code'}</button>
