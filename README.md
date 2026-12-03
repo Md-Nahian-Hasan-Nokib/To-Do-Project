@@ -18,6 +18,7 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 ## Tech stack
 
 - React 18, Vite, and JavaScript
+- Lucide icons and the self-hosted Schibsted Grotesk typeface
 - Supabase Auth, Postgres, Row Level Security, and Realtime
 - Supabase Edge Functions for optional push reminders
 - Vitest and React Testing Library
@@ -109,7 +110,12 @@ npm run preview   # Preview the built app locally
 ## Project structure
 
 ```text
-src/                           React application and tests
+src/App.jsx                    App root: theme, session and screen routing
+src/TaskWorkspace.jsx          Signed-in workspace: task data, sync, offline queue and actions
+src/components/                Auth, sidebar, day arc, task rows, calendar, dialogs and menus
+src/lib/taskUtils.js           Date, grouping, cache and offline-queue helpers
+src/index.css                  Design tokens (colour, type, radius, shadow) for light and dark
+src/App.css                    Component styles
 public/                        Static files, web manifest, and notification service worker
 supabase/schema.sql            Database schema, access policies, and functions
 supabase/reminders-cron.sql    Optional push reminder schedule
