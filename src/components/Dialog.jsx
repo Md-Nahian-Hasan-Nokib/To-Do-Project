@@ -5,7 +5,7 @@ import { X } from 'lucide-react';
  * Modal built on the native <dialog> element, so focus trapping and Escape come from the browser.
  * `busy` blocks closing while a request is in flight.
  */
-export default function Dialog({ open, onClose, title, description, icon, tone = 'default', busy = false, children, labelledBy = 'dialog-title' }) {
+export default function Dialog({ open, onClose, title, description, icon, tone = 'default', size = 'default', busy = false, children, labelledBy = 'dialog-title' }) {
   const ref = useRef(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -23,7 +23,7 @@ export default function Dialog({ open, onClose, title, description, icon, tone =
   if (!open) return null;
   return <dialog
     ref={ref}
-    className={`dialog dialog-${tone}`}
+    className={`dialog dialog-${tone} dialog-size-${size}`}
     aria-labelledby={labelledBy}
     onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
     onClick={(event) => { if (event.target === ref.current && !busy) onClose(); }}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Download, LogOut, Trash2, Upload } from 'lucide-react';
+import { BellRing, ChevronDown, Download, LogOut, Trash2, Upload } from 'lucide-react';
 
-export default function AccountMenu({ email, scopeName, onExport, onImport, onSignOut, onDeleteAccount }) {
+export default function AccountMenu({ email, scopeName, onExport, onImport, onSignOut, onDeleteAccount, onNotificationSettings }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -30,6 +30,9 @@ export default function AccountMenu({ email, scopeName, onExport, onImport, onSi
       <div className="menu-header">
         <span className="avatar avatar-lg" aria-hidden="true">{initial}</span>
         <div><strong title={email}>{email}</strong><span>Signed in</span></div>
+      </div>
+      <div className="menu-group">
+        <button type="button" className="menu-item" onClick={run(onNotificationSettings)}><BellRing size={16} aria-hidden="true" />Notification settings</button>
       </div>
       <div className="menu-group">
         <p className="menu-group-label">Backup for {scopeName}</p>
