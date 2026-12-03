@@ -22,20 +22,24 @@ const PRIORITY_OPTIONS = [{ id: 'low', label: 'Low' }, { id: 'normal', label: 'N
 
 const PENDING_LINK_KEY = 'daylight-pending-link';
 
-/** Links from reminder emails: ?task=<id> opens that task, ?settings=notifications opens settings. */
+/**
+ * Links from reminder emails: ?task=<id> opens that task, ?settings=notifications opens settings.
+ * The link is kept in localStorage until it has been handled, so it survives signing in first.
+ */
 function readPendingLink() {
   const params = new URLSearchParams(window.location.search);
   let link = { task: params.get('task'), settings: params.get('settings') };
   if (link.task || link.settings) {
+    try { window.localStorage.setItem(PENDING_LINK_KEY, JSON.stringify(link)); } catch { /* Handled from memory instead. */ }
     params.delete('task'); params.delete('settings');
     const query = params.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
   } else {
-    try { link = JSON.parse(window.localStorage.getItem(PENDING_LINK_KEY) || '{}'); } catch { link = {}; }
+    try { link = JSON.parse(window.localStorage.getItem(PENDING_LINK_KEY) || '{}') || {}; } catch { link = {}; }
   }
-  try { window.localStorage.removeItem(PENDING_LINK_KEY); } catch { /* Nothing stored. */ }
   return { task: /^[0-9a-f-]{36}$/i.test(link.task || '') ? link.task : null, settings: link.settings === 'notifications' };
 }
+const clearPendingLink = () => { try { window.localStorage.removeItem(PENDING_LINK_KEY); } catch { /* Nothing stored. */ } };
 
 /** Next instance of a repeating task keeps its reminder; a custom reminder moves with the due date. */
 function repeatedReminder(task, nextDueAt) {
@@ -240,19 +244,57 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     loadWorkspaces();
     return () => { active = false; };
   }, [loadWorkspaceList]);
+  const refreshReminders = useCallback(async () => {
+    try {
+      const { data, error: reminderError } = await supabase.from('task_reminders').select(REMINDER_COLUMNS).order('scheduled_at', { ascending: false }).limit(300);
+      if (!reminderError && Array.isArray(data)) setReminderRows(data);
+    } catch { /* Delivery status is supplementary; tasks keep working without it. */ }
+  }, []);
   useEffect(() => {
-    const channel = supabase.channel(`tasks-${session.user.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => refreshTasks()).subscribe();
+    let active = true;
+    const loadSettings = async () => {
+      try {
+        const { data, error: settingsError } = await supabase.from('notification_settings').select('*').maybeSingle();
+        if (!active) return;
+        if (data) setNotificationSettings(data);
+        else if (!settingsError) {
+          // First visit: store defaults with this browser's time zone so reminder times read correctly.
+          const defaults = { ...DEFAULT_SETTINGS, timezone: browserTimeZone() };
+          const { data: created } = await supabase.rpc('save_my_notification_settings', {
+            p_email_enabled: defaults.email_enabled, p_sms_enabled: false, p_default_channel: defaults.default_channel, p_default_offset_minutes: defaults.default_offset_minutes, p_timezone: defaults.timezone,
+          });
+          if (active && created) setNotificationSettings(created);
+        }
+      } catch { /* Defaults stay in place; saving settings reports any problem. */ }
+      if (active) setSettingsLoaded(true);
+    };
+    loadSettings();
+    refreshReminders();
+    return () => { active = false; };
+  }, [refreshReminders]);
+  useEffect(() => {
+    // Reflect an existing browser push subscription in the settings switch.
+    navigator.serviceWorker?.getRegistration?.('/')
+      .then((registration) => registration?.pushManager?.getSubscription())
+      .then((subscription) => { if (subscription && VAPID_PUBLIC_KEY) setRemindersEnabled(true); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    const channel = supabase.channel(`tasks-${session.user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => { refreshTasks(); refreshReminders(); })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_reminders' }, () => refreshReminders())
+      .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [refreshTasks, session.user.id]);
+  }, [refreshTasks, refreshReminders, session.user.id]);
   useEffect(() => {
-    const onWindowFocus = () => { if (!document.hidden) refreshTasks(); };
+    const onWindowFocus = () => { if (!document.hidden) { refreshTasks(); refreshReminders(); } };
     window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onWindowFocus);
     return () => {
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onWindowFocus);
     };
-  }, [refreshTasks]);
+  }, [refreshTasks, refreshReminders]);
 
   const todayKey = localDateKey(now);
   const scopedTasks = useMemo(() => tasks.filter((task) => workspaceChoice === 'personal' ? !task.workspace_id : task.workspace_id === workspaceChoice), [tasks, workspaceChoice]);
