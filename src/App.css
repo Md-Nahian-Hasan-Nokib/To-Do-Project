@@ -441,6 +441,11 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .auth-form .text-button { font-size: 13px; }
 .auth-switch { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; text-align: center; }
 .auth-switch .text-button { margin-left: 3px; }
+.auth-switch-sep { margin: 0 8px; color: var(--faint); }
+.auth-check-icon { display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 18px; border-radius: 14px; background: var(--pine-soft); color: var(--pine); }
+.auth-subtitle strong { color: var(--ink); font-weight: 600; word-break: break-all; }
+.auth-tips { display: grid; gap: 8px; margin: -8px 0 24px; padding-left: 18px; color: var(--muted); font-size: 14px; }
+.auth-panel > .form-message { margin-bottom: 14px; }
 .auth-footer { display: flex; justify-content: center; gap: 18px; font-size: 13px; }
 .auth-footer a { color: var(--muted); text-decoration: none; }
 .auth-footer a:hover { color: var(--ink); text-decoration: underline; }

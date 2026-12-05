@@ -94,7 +94,39 @@ describe('Daylight account access', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
 
     expect(await screen.findByRole('status')).toHaveTextContent(/check your email/i);
+    expect(screen.getByRole('heading', { name: 'Check your inbox' })).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('person@example.com');
+    expect(screen.getByRole('button', { name: /Resend email in \d+s/ })).toBeDisabled();
     expect(mocks.signUp).toHaveBeenCalledWith({ email: 'person@example.com', password: 'a-long-password-123', options: { emailRedirectTo: window.location.origin } });
+  });
+
+  it('explains a confirmation email failure in plain words', async () => {
+    mocks.signUp.mockResolvedValue({ data: { session: null }, error: { message: 'Error sending confirmation email', code: 'unexpected_failure' } });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Welcome back' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create an account' }));
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'person@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'a-long-password-123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/couldn’t send the email just now/i);
+    expect(alert).not.toHaveTextContent('Error sending confirmation email');
+  });
+
+  it('offers to resend the confirmation link when signing in unconfirmed', async () => {
+    mocks.signIn.mockResolvedValue({ data: { session: null }, error: { message: 'Email not confirmed', code: 'email_not_confirmed' } });
+    mocks.resend.mockResolvedValue({ error: null });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Welcome back' });
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'person@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'a-long-password-123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/confirm your email first/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Resend confirmation email' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/new confirmation link is on its way to person@example.com/);
+    expect(mocks.resend).toHaveBeenCalledWith(expect.objectContaining({ type: 'signup', email: 'person@example.com' }));
   });
 
   it('enforces the minimum password length before sending a signup request', async () => {

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { CalendarRange, Check, CloudOff, Eye, EyeOff, ListChecks, Users } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarRange, Check, CloudOff, Eye, EyeOff, ListChecks, MailCheck, Users } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { Brand, ThemeToggle } from './Brand';
 import { DayArcIllustration } from './DayArc';
@@ -18,6 +18,24 @@ const FEATURES = [
   { icon: CloudOff, text: 'Keeps working offline and syncs when you reconnect' },
 ];
 
+const RESEND_COOLDOWN_SECONDS = 60;
+
+// Turns Supabase Auth errors into plain words a person can act on.
+function friendlyAuthError(authError) {
+  const code = authError?.code || '';
+  const text = authError?.message || '';
+  if (code === 'email_not_confirmed' || /email not confirmed/i.test(text)) return 'Please confirm your email first. Open the link we sent you, or send a new one below.';
+  if (code === 'invalid_credentials' || /invalid login credentials/i.test(text)) return 'That email and password don’t match. Check them and try again, or reset your password.';
+  if (code === 'user_already_exists' || code === 'email_exists' || /already (registered|exists)/i.test(text)) return 'An account with this email already exists. Sign in instead, or reset your password.';
+  if (code === 'email_address_invalid' || /invalid.*email|email.*invalid/i.test(text)) return 'That email address doesn’t look right. Check it for typos.';
+  if (code === 'weak_password' || /password should|weak password/i.test(text)) return 'Choose a stronger password: at least 10 characters, mixing letters and numbers.';
+  if (/rate limit|too many/i.test(code + text)) return 'Too many attempts in a short time. Please wait a few minutes and try again.';
+  if (code === 'signup_disabled' || /signups not allowed/i.test(text)) return 'New sign-ups are closed right now.';
+  if (/error sending|sending.*email|smtp/i.test(text)) return 'We couldn’t send the email just now. Please try again in a few minutes. If it keeps happening, contact the site owner.';
+  if (/failed to fetch|networkerror|network request failed|load failed/i.test(text)) return 'Can’t reach the server. Check your internet connection and try again.';
+  return text || 'That request didn’t go through. Check your details and try again.';
+}
+
 export default function AuthScreen({ onAuthenticated, initialMode = 'signin', onRecoveryComplete, theme, onToggleTheme }) {
   const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState('');
@@ -26,20 +44,47 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
+  const [sentTo, setSentTo] = useState('');
+  const [cooldown, setCooldown] = useState(0);
 
-  const chooseMode = (next) => { setMode(next); setError(''); setNotice(''); };
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const timer = setTimeout(() => setCooldown((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const chooseMode = (next) => { setMode(next); setError(''); setNotice(''); setNeedsConfirmation(false); };
+
+  const resendConfirmation = async () => {
+    const address = sentTo || email.trim();
+    if (!address || cooldown > 0) return;
+    setError(''); setNotice(''); setBusy(true);
+    try {
+      const { error: authError } = await supabase.auth.resend({ type: 'signup', email: address, options: { emailRedirectTo: window.location.origin } });
+      if (authError) throw authError;
+      setNotice(`A new confirmation link is on its way to ${address}.`);
+      setCooldown(RESEND_COOLDOWN_SECONDS);
+    } catch (authError) { setError(friendlyAuthError(authError)); }
+    finally { setBusy(false); }
+  };
+
   const submit = async (event) => {
-    event.preventDefault(); setError(''); setNotice(''); setBusy(true);
+    event.preventDefault(); setError(''); setNotice(''); setNeedsConfirmation(false); setBusy(true);
     try {
       if (mode === 'signup') {
         if (password.length < 10) throw new Error('Use at least 10 characters for your password.');
-        const { data, error: authError } = await supabase.auth.signUp({ email: email.trim(), password, options: { emailRedirectTo: window.location.origin } });
+        const address = email.trim();
+        const { data, error: authError } = await supabase.auth.signUp({ email: address, password, options: { emailRedirectTo: window.location.origin } });
         if (authError) throw authError;
         if (data.session) onAuthenticated(data.session);
-        else setNotice('Check your email for a confirmation link to finish creating your account.');
+        else { setSentTo(address); setPassword(''); setCooldown(RESEND_COOLDOWN_SECONDS); setMode('check-email'); }
       } else if (mode === 'signin') {
         const { data, error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-        if (authError) throw authError;
+        if (authError) {
+          if (authError.code === 'email_not_confirmed' || /email not confirmed/i.test(authError.message || '')) setNeedsConfirmation(true);
+          throw authError;
+        }
         onAuthenticated(data.session);
       } else if (mode === 'forgot') {
         const { error: authError } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
@@ -52,11 +97,11 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
         setNotice('Password updated. You can now sign in with your new password.');
         setPassword(''); await supabase.auth.signOut(); onRecoveryComplete(); setMode('signin');
       }
-    } catch (authError) { setError(authError.message || 'That request didn’t go through. Check your details and try again.'); }
+    } catch (authError) { setError(friendlyAuthError(authError)); }
     finally { setBusy(false); }
   };
 
-  const copy = COPY[mode];
+  const copy = COPY[mode] || COPY.signin;
   const needsLength = mode === 'signup' || mode === 'reset';
   const lengthMet = password.length >= 10;
 
@@ -80,7 +125,26 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
         <ThemeToggle theme={theme} onToggle={onToggleTheme} />
       </header>
 
-      <div className="auth-panel" key={mode}>
+      {mode === 'check-email' ? <div className="auth-panel" key={mode}>
+        <span className="auth-check-icon"><MailCheck size={26} aria-hidden="true" /></span>
+        <h1>Check your inbox</h1>
+        <p className="auth-subtitle" role="status">Check your email: we sent a confirmation link to <strong>{sentTo}</strong>. Open it to finish creating your account.</p>
+        <ul className="auth-tips">
+          <li>It usually arrives within a minute.</li>
+          <li>Not there? Look in your Spam or Promotions folder.</li>
+          <li>The link signs you in on this device automatically.</li>
+        </ul>
+        {error && <p className="form-message is-error" role="alert">{error}</p>}
+        {notice && <p className="form-message is-success">{notice}</p>}
+        <button type="button" className="button button-primary button-block" onClick={resendConfirmation} disabled={busy || cooldown > 0}>
+          {busy ? 'Sending…' : cooldown > 0 ? `Resend email in ${cooldown}s` : 'Resend email'}
+        </button>
+        <p className="auth-switch">
+          Wrong address? <button type="button" className="text-button" onClick={() => { setEmail(sentTo); chooseMode('signup'); }}>Use a different email</button>
+          <span className="auth-switch-sep" aria-hidden="true">·</span>
+          <button type="button" className="text-button" onClick={() => { setEmail(sentTo); chooseMode('signin'); }}>Sign in</button>
+        </p>
+      </div> : <div className="auth-panel" key={mode}>
         <h1>{copy.title}</h1>
         <p className="auth-subtitle">{copy.subtitle}</p>
         <form className="auth-form" onSubmit={submit} noValidate={false}>
@@ -105,6 +169,9 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
           </div>}
           {error && <p className="form-message is-error" role="alert">{error}</p>}
           {notice && <p className="form-message is-success" role="status">{notice}</p>}
+          {needsConfirmation && <button type="button" className="button button-block" onClick={resendConfirmation} disabled={busy || cooldown > 0}>
+            {cooldown > 0 ? `Resend confirmation email in ${cooldown}s` : 'Resend confirmation email'}
+          </button>}
           <button className="button button-primary button-block" type="submit" disabled={busy}>{busy ? copy.busy : copy.submit}</button>
         </form>
         <p className="auth-switch">
@@ -112,7 +179,7 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
             : mode === 'signup' ? <>Already have an account? <button type="button" className="text-button" onClick={() => chooseMode('signin')}>Sign in</button></>
             : <button type="button" className="text-button" onClick={() => chooseMode('signin')}>Back to sign in</button>}
         </p>
-      </div>
+      </div>}
 
       <footer className="auth-footer"><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a></footer>
     </section>
