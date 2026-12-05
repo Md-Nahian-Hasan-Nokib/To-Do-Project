@@ -1,4 +1,4 @@
-﻿import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient } from 'npm:@supabase/supabase-js@2';
 import * as webpush from 'jsr:@negrel/webpush@0.5.0';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -7,10 +7,22 @@ Deno.serve(async (request) => {
   const cronSecret = Deno.env.get('REMINDER_CRON_SECRET');
   if (!cronSecret || request.headers.get('x-reminder-secret') !== cronSecret) return json({ error: 'Unauthorized' }, 401);
 
+  // Check configuration before claiming tasks, so a missing secret never marks tasks as notified.
+  const missing = ['VAPID_KEYS', 'VAPID_SUBJECT'].filter((name) => !Deno.env.get(name));
+  if (missing.length) {
+    console.error(JSON.stringify({ event: 'push_reminders.unconfigured', missing }));
+    return json({ error: `Browser push is not configured: set ${missing.join(' and ')}.` }, 500);
+  }
+  let appServer: webpush.ApplicationServer;
+  try {
+    const vapidKeys = await webpush.importVapidKeys(JSON.parse(Deno.env.get('VAPID_KEYS')!), { extractable: false });
+    appServer = await webpush.ApplicationServer.new({ contactInformation: Deno.env.get('VAPID_SUBJECT')!, vapidKeys });
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'push_reminders.bad_config', error: String(error) }));
+    return json({ error: 'Browser push is misconfigured: VAPID_KEYS must be the JSON key pair and VAPID_SUBJECT a mailto: or https: URL.' }, 500);
+  }
+
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-  const rawKeys = JSON.parse(Deno.env.get('VAPID_KEYS')!);
-  const vapidKeys = await webpush.importVapidKeys(rawKeys, { extractable: false });
-  const appServer = await webpush.ApplicationServer.new({ contactInformation: Deno.env.get('VAPID_SUBJECT')!, vapidKeys });
   const { data: dueTasks, error } = await supabase.rpc('claim_due_tasks');
   if (error) return json({ error: 'Could not load due tasks' }, 500);
 
