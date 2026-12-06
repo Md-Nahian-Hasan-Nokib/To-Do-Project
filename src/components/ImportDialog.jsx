@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, Download, FileUp, Upload } from 'lucide-react';
 import Dialog from './Dialog';
 import { CSV_TEMPLATE, FORMAT_LABELS, IMPORT_ACCEPT, parseImport } from '../lib/importTasks';
@@ -31,11 +31,6 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (open) return;
-    setSource('file'); setPasted(''); setPreview(null); setSelected(new Set()); setError(''); setDragging(false);
-  }, [open]);
 
   const existing = useMemo(() => new Set(existingTitles.map(titleKey)), [existingTitles]);
 

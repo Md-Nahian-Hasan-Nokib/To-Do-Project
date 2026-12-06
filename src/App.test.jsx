@@ -211,7 +211,7 @@ describe('Daylight account access', () => {
     query.insert.mockResolvedValue({ error: null });
     render(<App />);
     await screen.findByRole('textbox', { name: 'New task' });
-    fireEvent.click(screen.getByRole('button', { name: 'Import tasks' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import tasks' }));
     const file = new File([JSON.stringify([{ title: 'Imported task' }])], 'backup.json', { type: 'application/json' });
     fireEvent.change(screen.getByLabelText('Choose a file to import'), { target: { files: [file] } });
 
@@ -228,7 +228,7 @@ describe('Daylight account access', () => {
     query.insert.mockResolvedValue({ error: null });
     render(<App />);
     await screen.findByRole('textbox', { name: 'New task' });
-    fireEvent.click(screen.getByRole('button', { name: 'Import tasks' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import tasks' }));
     fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }));
     fireEvent.change(screen.getByLabelText('Your list'), { target: { value: '# Home\n- Buy milk\n- [x] Pay rent\n- Call plumber' } });
     fireEvent.click(screen.getByRole('button', { name: 'Preview tasks' }));

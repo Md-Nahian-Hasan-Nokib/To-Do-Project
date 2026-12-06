@@ -750,7 +750,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={() => setMoveRequest(null)}>Cancel</button><button type="button" className="button button-primary" onClick={confirmMove}>Move task</button></div>
     </Dialog>
 
-    <ImportDialog open={dialog === 'import'} onClose={() => setDialog(null)} scopeName={scopeName} existingTitles={dialog === 'import' ? scopedTasks.map((task) => task.title) : []} onImport={importTasks} />
+    {dialog === 'import' && <ImportDialog open onClose={() => setDialog(null)} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks} />}
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
   </div>;
 }
