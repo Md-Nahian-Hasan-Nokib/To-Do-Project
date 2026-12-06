@@ -18,6 +18,7 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 - Notification settings with phone verification, default reminder timing, test messages and delivery status
 - Optional browser push reminders through a Supabase Edge Function and scheduled job
 - Download tasks as a spreadsheet (CSV), printable checklist, calendar file (.ics) or full JSON backup, from one list or all of them; import from CSV, text or Markdown lists, pasted text, Google Tasks or a Daylight backup, with a preview first
+- Optional AI assistant (Claude): fill in a task from plain words in English or Bangla, pull tasks out of a pasted message or outline, and suggest steps, always with a preview before saving
 - Account deletion after password confirmation
 
 ## Tech stack
@@ -159,6 +160,32 @@ End-to-end, once deployed:
 3. Close the browser. The email or SMS should arrive within a minute of the reminder time.
 4. In Supabase, check `select status, sent_at, last_error from task_reminders order by created_at desc;`. In the app, open the task's details or **Reminders → Recent reminders** to see the delivery status.
 5. Reschedule, complete, or delete a task, or turn its reminder off. Its pending reminder shows as cancelled (or is removed, for deleted tasks), and nothing is sent.
+
+## AI assistant
+
+Optional AI help, powered by Claude (`claude-opus-5-5`) through the `ai-assist` Edge Function:
+
+- **Fill with AI**: type a task in plain words, in English or Bangla, such as "submit lab report next Friday 5pm, important". The AI fills in the title, due date, priority, category, notes and steps, and the person checks them before pressing **Add task**. If the text holds several tasks, they open in the import preview instead.
+- **Read with AI**: in **Import tasks → Paste a list**, paste a message, email or course outline; the AI picks out the tasks and deadlines and shows them in the import preview.
+- **Suggest steps with AI**: in a task's details, the AI adds 3–7 steps that aren't there yet. They're kept only when the person saves.
+
+Nothing the AI returns is saved without the person confirming it. The buttons appear only when the server has an API key.
+
+### Setup
+
+1. Run the latest [supabase/schema.sql](supabase/schema.sql) in the SQL editor. It adds the `ai_usage` table that enforces the daily limit.
+2. Create an API key at [platform.claude.com](https://platform.claude.com) (Settings → API keys), then store it as a secret and deploy the function:
+   ```
+   npx supabase secrets set ANTHROPIC_API_KEY=your-key
+   npx supabase functions deploy ai-assist
+   ```
+3. Optional: `npx supabase secrets set AI_DAILY_LIMIT=30` sets how many AI requests each person may make per day (default 30, reset at midnight UTC).
+
+The key stays on the server: never put it in a `VITE_` variable, which would ship it to every browser.
+
+**Cost:** Claude Opus 5.5 costs $4 per million input tokens and $20 per million output tokens. One request is a few hundred to a couple of thousand tokens, so roughly one US cent or less each. The daily limit caps the worst case at about 30 cents per person per day.
+
+**How it's built:** the function checks the person's sign-in token, counts the request against the daily limit in one database statement, and calls Claude with [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), so the reply always matches the expected JSON. Effort is set to `low` for quick replies. If a safety classifier declines a request, `fallbacks: "default"` retries it on Anthropic's recommended fallback model. The person's text is wrapped as data, and every field is checked against the app's limits before it is returned.
 
 ## Personal tasks and shared spaces
 

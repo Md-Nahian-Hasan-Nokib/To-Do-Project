@@ -816,4 +816,88 @@ describe('Daylight account access', () => {
       expect(screen.queryByRole('combobox', { name: 'Filter by assignee' })).not.toBeInTheDocument();
     });
   });
+
+  describe('AI assistant', () => {
+    const NOTIFICATION_STATUS = { data: { email: { configured: true }, sms: { configured: false, bangladeshOnly: true } }, error: null };
+    // Answers ai-assist calls with `answers[action]`; every other function gets the usual status.
+    const withAi = (answers) => mocks.invoke.mockImplementation((name, { body }) => Promise.resolve(name !== 'ai-assist'
+      ? NOTIFICATION_STATUS
+      : body.action === 'status' ? { data: { configured: true, dailyLimit: 30 }, error: null } : { data: answers[body.action], error: null }));
+    const aiCall = (action) => mocks.invoke.mock.calls.find(([name, { body }]) => name === 'ai-assist' && body.action === action);
+
+    it('stays hidden when the server has no AI key', async () => {
+      configureWorkspace([]);
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'Call mum' } });
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('ai-assist', { body: { action: 'status' } }));
+      expect(screen.queryByRole('button', { name: 'Fill with AI' })).not.toBeInTheDocument();
+    });
+
+    it('fills the new-task form from plain words, for the person to check before adding', async () => {
+      const query = configureWorkspace([]);
+      withAi({ tasks: { tasks: [{ title: 'Submit lab report', due: '2026-12-11T17:00', priority: 'high', category: 'Learning', notes: 'Room 402', steps: ['Write intro', 'Add graphs'] }] } });
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'lab report fri 5pm important, room 402' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+
+      expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
+      expect(aiCall('tasks')[1].body).toMatchObject({ text: 'lab report fri 5pm important, room 402', categories: expect.arrayContaining(['Work', 'Personal']) });
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('Submit lab report');
+      expect(screen.getByLabelText('Due date and time')).toHaveValue('2026-12-11T17:00');
+      fireEvent.click(screen.getByRole('button', { name: 'Remove step Add graphs' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+
+      await waitFor(() => expect(query.insert).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Submit lab report', priority: 'high', category: 'Learning', notes: 'Room 402', due_at: new Date('2026-12-11T17:00').toISOString(),
+        subtasks: [expect.objectContaining({ title: 'Write intro', completed: false })],
+      })));
+    });
+
+    it('opens the import preview when the text holds several tasks', async () => {
+      configureWorkspace([{ id: 'a', title: 'Buy milk', completed: false, created_at: '2026-11-20T00:00:00Z' }]);
+      withAi({ tasks: { tasks: [
+        { title: 'Buy milk', due: null, priority: 'normal', category: '', notes: '', steps: [] },
+        { title: 'Pay electricity bill', due: '2026-12-15T23:59', priority: 'normal', category: 'Home', notes: '', steps: [] },
+      ] } });
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'milk and pay the electricity bill by the 15th' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+
+      const list = await screen.findByRole('list', { name: 'Tasks to import' });
+      expect(within(list).getByText('Pay electricity bill')).toBeInTheDocument();
+      expect(within(list).getByRole('checkbox', { name: /Buy milk/ })).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Import 1 task' })).toBeInTheDocument();
+    });
+
+    it('explains a failure instead of filling anything in', async () => {
+      configureWorkspace([]);
+      mocks.invoke.mockImplementation((name, { body }) => {
+        if (name !== 'ai-assist') return Promise.resolve(NOTIFICATION_STATUS);
+        if (body.action === 'status') return Promise.resolve({ data: { configured: true }, error: null });
+        return Promise.resolve({ data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 429, json: async () => ({ error: 'You’ve used all 30 AI requests for today. They reset at midnight UTC.' }) } } });
+      });
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'gym' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+
+      expect(await screen.findByText(/used all 30 AI requests for today/)).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('gym');
+    });
+
+    it('suggests new steps for a task, which are kept only when the person saves', async () => {
+      const query = configureWorkspace([{ id: 'task-1', title: 'Plan trip to Sylhet', completed: false, created_at: '2026-11-25T00:00:00Z', subtasks: [{ id: 's1', title: 'Book hotel', completed: false }] }]);
+      withAi({ steps: { steps: ['Book hotel', 'Buy bus tickets', 'Pack rain jacket'] } });
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Plan trip to Sylhet' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Suggest steps with AI/ }));
+
+      expect(await screen.findByText(/Added 2 suggested steps/)).toBeInTheDocument();
+      expect(aiCall('steps')[1].body).toEqual({ action: 'steps', title: 'Plan trip to Sylhet', notes: '', existing: ['Book hotel'] });
+      expect(query.update).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(query.update).toHaveBeenCalledWith(expect.objectContaining({
+        subtasks: [expect.objectContaining({ title: 'Book hotel' }), expect.objectContaining({ title: 'Buy bus tickets' }), expect.objectContaining({ title: 'Pack rain jacket' })],
+      })));
+    });
+  });
 });
