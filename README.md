@@ -121,7 +121,7 @@ When a task has a reminder, Daylight emails or texts the person it's for at the 
    ```
 
 5. **Scheduler.** Enable the `pg_cron` and `pg_net` extensions. Store `project_url` and `reminder_cron_secret` in Vault (the same value as `REMINDER_CRON_SECRET`), then run [`supabase/task-reminders-cron.sql`](supabase/task-reminders-cron.sql). The script also lists queries for checking job runs.
-6. **Auth emails.** For production, also configure custom SMTP under **Authentication → Emails**. Supabase's built-in sender is rate-limited, and users need a confirmed email address to receive reminders.
+6. **Auth emails (sign-up confirmation, password reset).** Supabase's built-in sender is shared, rate-limited and often lands in spam. Under **Authentication → Emails → SMTP Settings**, turn on custom SMTP: host `smtp.gmail.com`, port `465`, username and sender email both set to your Gmail address, password set to the App Password, and sender name `Daylight`. Then, under **Templates**, paste [supabase/templates/confirmation.html](supabase/templates/confirmation.html) into **Confirm signup** (subject: "Confirm your Daylight account") and [supabase/templates/recovery.html](supabase/templates/recovery.html) into **Reset password** (subject: "Reset your Daylight password"). For the best inbox placement, use an address on your own domain with SPF, DKIM and DMARC records set up (for example through Resend or Brevo).
 
 ### Environment variables (Edge Function secrets)
 
