@@ -819,3 +819,37 @@ exception when duplicate_object then null;
 end;
 $$;
 
+
+-- ---------------------------------------------------------------------------
+-- AI assistant daily limit
+--
+-- The ai-assist Edge Function counts each person's AI requests per UTC day, so one account can't
+-- run up the AI bill. Server-only: no client role can read or write this table.
+-- ---------------------------------------------------------------------------
+create table if not exists public.ai_usage (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  day date not null,
+  requests integer not null default 0,
+  primary key (user_id, day)
+);
+alter table public.ai_usage enable row level security;
+alter table public.ai_usage force row level security;
+revoke all on public.ai_usage from anon, authenticated;
+
+-- Counts one request and returns today's new total, or null once p_limit is reached. One
+-- statement, so two requests at the same moment can't both slip past the limit. Rows older than
+-- a week are cleared on the way.
+create or replace function public.claim_ai_request(p_user uuid, p_limit integer)
+returns integer language sql set search_path = '' as $$
+  with cleared as (
+    delete from public.ai_usage where user_id = p_user and day < (now() at time zone 'utc')::date - 7
+  )
+  insert into public.ai_usage as usage (user_id, day, requests)
+  values (p_user, (now() at time zone 'utc')::date, 1)
+  on conflict (user_id, day) do update set requests = usage.requests + 1
+    where usage.requests < p_limit
+  returning usage.requests;
+$$;
+revoke all on function public.claim_ai_request(uuid, integer) from public, anon, authenticated;
+grant execute on function public.claim_ai_request(uuid, integer) to service_role;
+grant select, insert, update, delete on public.ai_usage to service_role;

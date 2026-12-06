@@ -321,5 +321,16 @@ const after = await one(`select owner_id from public.workspaces where id = '${sp
 check('when an owner’s account is deleted, the space passes to the longest-standing member', after?.owner_id === D && (await one(`select role from public.workspace_members where workspace_id = '${space}' and user_id = '${D}'`)).role === 'owner', JSON.stringify(after));
 check('the departed owner’s shared tasks stay in the space', (await one(`select user_id from public.tasks where id = '${shared}'`))?.user_id === D);
 
+// AI assistant daily limit
+await db.exec(`set role service_role;`);
+const claims = [];
+for (let i = 0; i < 3; i += 1) claims.push((await one(`select public.claim_ai_request('${D}', 2) as total`)).total);
+check('the AI limit counts requests and stops at the daily limit', JSON.stringify(claims) === '[1,2,null]', JSON.stringify(claims));
+await db.exec(`reset role;`);
+await asUser(D);
+await expectError('people can’t read or reset their own AI usage', `select * from public.ai_usage`, /permission denied/);
+await expectError('people can’t call the AI limit function directly', `select public.claim_ai_request('${D}', 1000)`, /permission denied/);
+await db.exec(`reset role;`);
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
