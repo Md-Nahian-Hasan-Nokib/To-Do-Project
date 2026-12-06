@@ -75,9 +75,8 @@ function relativeIn(due, now) {
 
 const STATE_LABEL = { done: 'Done', late: 'Overdue', open: 'Upcoming', next: 'Next up' };
 
-function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactive = false, pinnedId = null, sunOpacity = 1 }) {
-  const [hovered, setActive] = useState(null);
-  const active = hovered ?? pinnedId;
+function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactive = false, sunOpacity = 1 }) {
+  const [active, setActive] = useState(null);
   const glowId = `arc-sun-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [sunX, sunY] = pointAt(sunT);
   const isNight = sunT < 0.25 || sunT > 0.75;

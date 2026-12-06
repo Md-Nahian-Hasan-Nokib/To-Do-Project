@@ -490,7 +490,7 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .day-arc-illustration .arc-marker-ping { stroke: #f3e6c4; }
 .day-arc-illustration .arc-glow-stop { stop-color: #f0b443; }
 .demo-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: #bdd0c6; font-size: 13px; }
-.demo-clock { padding: 3px 9px; border-radius: 99px; background: rgba(240, 180, 67, .14); color: #f0c467; font-weight: 600; font-variant-numeric: tabular-nums; }
+.demo-clock { min-width: 74px; padding: 3px 9px; text-align: center; border-radius: 99px; background: rgba(240, 180, 67, .14); color: #f0c467; font-weight: 600; font-variant-numeric: tabular-nums; }
 .demo-next { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: reveal .35s ease both; }
 .demo-next strong { color: #fbf8ee; font-weight: 600; }
 .day-arc-illustration .arc-tooltip { border-color: rgba(255, 255, 255, .14); background: #f6f1e2; color: #17372d; box-shadow: 0 10px 24px -10px rgba(0, 0, 0, .45); }
