@@ -26,6 +26,7 @@ import DeleteAccountDialog from './components/DeleteAccountDialog';
 import ImportDialog from './components/ImportDialog';
 import ExportDialog from './components/ExportDialog';
 import { toTaskRows } from './lib/importTasks';
+import { aiAvailable, aiReadTasks, aiSuggestSteps } from './lib/aiApi';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
 
@@ -105,7 +106,16 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [reminderRows, setReminderRows] = useState([]);
   const [pendingLink, setPendingLink] = useState(readPendingLink);
 
-  const [dialog, setDialog] = useState(null); // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account'
+  const [dialog, setDialog] = useState(null); // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account' | 'import' | 'export'
+  // The AI buttons appear only when the server has an AI key. aiDrafts: tasks the AI found in the
+  // "Fill with AI" box, shown in the import preview when there's more than one.
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiDrafts, setAiDrafts] = useState(null);
+  useEffect(() => {
+    let active = true;
+    aiAvailable().then((available) => { if (active) setAiEnabled(available); });
+    return () => { active = false; };
+  }, []);
   const composerRef = useRef(null);
   const searchRef = useRef(null);
 
@@ -411,10 +421,11 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (message) setNotice(`Due date saved. ${message}`);
   };
 
-  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo }) => {
+  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo, steps = [] }) => {
     setError('');
     const row = {
-      id: crypto.randomUUID(), user_id: userId, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority, category, notes, subtasks: [],
+      id: crypto.randomUUID(), user_id: userId, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority, category, notes,
+      subtasks: steps.map((step) => ({ id: crypto.randomUUID(), title: step, completed: false })),
       repeat_rule: repeatRule, series_id: repeatRule === 'none' ? null : crypto.randomUUID(), workspace_id: workspaceChoice === 'personal' ? null : workspaceChoice, ...reminder,
       ...(assignedTo && workspaceChoice !== 'personal' ? { assigned_to: assignedTo } : {}),
     };
@@ -565,6 +576,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       else await refreshTasks();
     }
     setDialog(null);
+    setAiDrafts(null);
     setError('');
     setNotice(`Imported ${plural(rows.length, 'task')} into ${scopeName}.`);
     return {};
@@ -612,6 +624,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     details: {
       openId: detailsTaskId, onOpen: openDetails, onClose: () => setDetailsTaskId(null), onSave: saveTaskDetails, saving: savingDetails,
       title: titleDraft, setTitle: setTitleDraft, notes: notesDraft, setNotes: setNotesDraft, subtasks: subtasksDraft, setSubtasks: setSubtasksDraft, subtaskDraft, setSubtaskDraft,
+      suggestSteps: aiEnabled ? aiSuggestSteps : null,
     },
   };
   const spaceHandlers = (workspaces.length || currentWorkspace) ? {
@@ -661,6 +674,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
 
         <Composer ref={composerRef} placeholder={currentWorkspace ? `Add a task to ${scopeName}` : 'What needs doing?'} defaultReminderChoice={defaultReminderChoice}
           settings={notificationSettings} email={email} onOpenSettings={openNotificationSettings} onAdd={addTask} onInvalid={setError}
+          ai={aiEnabled ? { read: (text) => aiReadTasks(text, categories), onManyTasks: (drafts) => { setAiDrafts(drafts); setDialog('import'); } } : null}
           assignees={canAssign && members.length > 1 ? members : null} userId={userId} />
         <CategoryOptions />
 
@@ -747,7 +761,8 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
 
     {dialog === 'export' && <ExportDialog open onClose={() => setDialog(null)} scopeName={scopeName} scopedTasks={scopedTasks} allTasks={tasks} spaceCount={workspaces.length}
       {...exportNames} onDone={(message) => { setDialog(null); setNotice(message); }} />}
-    {dialog === 'import' && <ImportDialog open onClose={() => setDialog(null)} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks} />}
+    {dialog === 'import' && <ImportDialog open onClose={() => { setDialog(null); setAiDrafts(null); }} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks}
+      ai={aiEnabled ? { read: (text) => aiReadTasks(text, categories) } : null} initialDrafts={aiDrafts} />}
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
   </div>;
 }

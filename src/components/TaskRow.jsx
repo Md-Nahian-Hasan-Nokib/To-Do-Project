@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Tag, Trash2, X } from 'lucide-react';
+import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Sparkles, Tag, Trash2, X } from 'lucide-react';
 import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey, personLabel, toLocalDateTime } from '../lib/taskUtils';
 import { STATUS_LABELS, reminderChoice, reminderColumns, reminderSummary } from '../lib/reminders';
 import ReminderFields from './ReminderFields';
@@ -96,6 +96,27 @@ function SpaceFields({ task, space }) {
   </>;
 }
 
+// details.suggestSteps(title, notes, existing) is set when the AI assistant is available.
+function SuggestSteps({ details }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const suggest = async () => {
+    if (busy || !details.title.trim()) return;
+    setBusy(true); setMessage(null);
+    const result = await details.suggestSteps(details.title.trim(), details.notes.trim(), details.subtasks.map((item) => item.title));
+    setBusy(false);
+    if (result.error) { setMessage({ error: true, text: result.error }); return; }
+    details.setSubtasks((current) => [...current, ...result.steps.map((title) => ({ id: crypto.randomUUID(), title, completed: false }))]);
+    setMessage({ error: false, text: `Added ${result.steps.length} suggested step${result.steps.length === 1 ? '' : 's'}. Remove any you don’t need, then save.` });
+  };
+  return <>
+    <button type="button" className="text-button suggest-steps" onClick={suggest} disabled={busy || !details.title.trim()}>
+      <Sparkles size={14} aria-hidden="true" />{busy ? 'Thinking…' : 'Suggest steps with AI'}
+    </button>
+    {message && <p className={`field-note${message.error ? ' is-error' : ''}`} role={message.error ? 'alert' : 'status'}>{message.text}</p>}
+  </>;
+}
+
 function TaskDetails({ task, details, organization, reminders, space }) {
   const doneSteps = details.subtasks.filter((item) => item.completed).length;
   const categoryValue = organization.categoryDraft ?? task.category ?? '';
@@ -128,6 +149,7 @@ function TaskDetails({ task, details, organization, reminders, space }) {
             <input aria-label="New subtask" value={details.subtaskDraft} onChange={(event) => details.setSubtaskDraft(event.target.value)} placeholder="Add a step" maxLength={160} />
             <button type="submit" className="button button-quiet button-sm" disabled={!details.subtaskDraft.trim()}>Add step</button>
           </form>
+          {details.suggestSteps && <SuggestSteps key={task.id} details={details} />}
         </div>
       </div>
       <aside className="task-details-side">
