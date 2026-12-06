@@ -72,7 +72,7 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
       <Plus size={19} className="composer-icon" aria-hidden="true" />
       <input ref={inputRef} aria-label="New task" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={placeholder} maxLength={160} />
       <kbd className="composer-kbd" aria-hidden="true">N</kbd>
-      {ai && <button className="button button-ghost composer-ai" type="button" onClick={fillWithAi} disabled={!title.trim() || aiBusy || busy}
+      {ai && <button className="button button-ghost composer-ai" type="button" onClick={fillWithAi} disabled={!title.trim() || aiBusy || busy} aria-label={aiBusy ? "Reading with AI" : "Fill with AI"}
         title="Type something like “Submit lab report next Friday 5pm, important”, then let AI fill in the details">
         <Sparkles size={16} aria-hidden="true" /><span>{aiBusy ? 'Reading…' : 'Fill with AI'}</span>
       </button>}
