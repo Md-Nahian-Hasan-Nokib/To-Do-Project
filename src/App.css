@@ -767,8 +767,8 @@ html[data-theme='dark'] .switch-thumb { background: var(--ink); }
   .reminder-toggle.with-label span { display: none; }
   .reminder-toggle.with-label { width: 34px; padding: 0; justify-content: center; }
   .composer-kbd, .workspace-foot p:first-child, .search kbd { display: none; }
-  .composer-options span:not(.dot) { display: none; }
-  .composer-options { width: 40px; padding: 0; }
+  .composer-options span:not(.dot), .composer-ai span { display: none; }
+  .composer-options, .composer-ai { width: 40px; padding: 0; }
   .toolbar { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'title' 'switch' 'filters'; margin-top: 28px; }
   .view-switch { width: 100%; }
   .search { flex-basis: 100%; max-width: none; }
@@ -872,3 +872,13 @@ html[data-theme='dark'] .switch-thumb { background: var(--ink); }
 .export-format > span { display: grid; gap: 2px; }
 .export-format strong { color: var(--ink); font-size: 14px; font-weight: 600; }
 .export-format > span > span { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+
+/* AI assistant */
+.composer-ai { color: var(--pine); }
+.composer-ai:hover:not(:disabled) { background: var(--pine-soft); color: var(--pine); }
+.composer-ai-note { display: flex; align-items: center; gap: 7px; padding: 8px 11px; border-radius: var(--radius-s); background: var(--pine-soft); color: var(--pine-ink); font-size: 13px; }
+.composer-fields .subtask-list { margin: 0; }
+.suggest-steps { display: inline-flex; align-items: center; gap: 6px; justify-self: start; margin-top: 4px; font-size: 13px; }
+.field-note.is-error { color: var(--brick); }
+.import-ai-hint { display: flex; align-items: center; gap: 6px; }
+.import-ai-hint svg { flex: none; color: var(--pine); }
