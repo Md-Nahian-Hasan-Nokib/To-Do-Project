@@ -1,7 +1,7 @@
 // Run with: deno test --allow-env supabase/functions/tests
 import { assert, assertEquals, assertMatch, assertStringIncludes } from 'jsr:@std/assert@1';
 import { failed, maskEmail, maskPhone, safeEqual, sanitizeError, sent } from '../_shared/delivery.ts';
-import { emailConfig, freeSenderProblem, sendEmail, smtpOutcome } from '../_shared/email.ts';
+import { emailConfig, freeSenderProblem, sendEmail, smtpOutcome, smtpSender } from '../_shared/email.ts';
 import { dueWording, formatDeadline, reminderEmail, reminderSms } from '../_shared/messages.ts';
 import { normalizePhone } from '../_shared/phone.ts';
 import { sendSms } from '../_shared/sms.ts';
@@ -164,6 +164,23 @@ Deno.test('SMTP needs host, login and password but no API key', withEnv({ EMAIL_
   assertEquals(config.configured, true);
   assertEquals(config.smtp.port, 465);
   assertEquals(config.smtp.password, 'abcdefghijklmnop');
+}));
+
+Deno.test('sends SMTP mail from the login mailbox so SPF and DKIM align', () => {
+  const mismatched = smtpSender('Daylight <reminders@example.com>', 'me@gmail.com', '');
+  assertEquals(mismatched.sender, { name: 'Daylight', email: 'me@gmail.com' });
+  assertEquals(mismatched.replyTo, { name: 'Daylight', email: 'reminders@example.com' });
+  const matching = smtpSender('Daylight <Me@gmail.com>', 'me@gmail.com', '');
+  assertEquals(matching.sender, { name: 'Daylight', email: 'Me@gmail.com' });
+  assertEquals(matching.replyTo, null);
+});
+
+Deno.test('adds a List-Unsubscribe header to reminder emails', withEnv({ EMAIL_PROVIDER: 'resend', EMAIL_API_KEY: 're_test', EMAIL_FROM: 'Daylight <reminders@example.com>' }, async () => {
+  const fetchStub = stubFetch(() => Response.json({ id: 'email-1' }));
+  try {
+    await sendEmail({ to: 'person@example.com', subject: 's', html: 'h', text: 't', unsubscribeUrl: 'https://app.example.com/?settings=notifications' });
+    assertEquals(JSON.parse(String(fetchStub.calls[0].init.body)).headers, { 'List-Unsubscribe': '<https://app.example.com/?settings=notifications>' });
+  } finally { fetchStub.restore(); }
 }));
 
 Deno.test('reports each missing SMTP setting', withEnv({ EMAIL_PROVIDER: 'smtp', EMAIL_API_KEY: '', EMAIL_FROM: 'me@gmail.com', SMTP_HOST: '', SMTP_PORT: '', SMTP_USER: '', SMTP_PASSWORD: '' }, () => {

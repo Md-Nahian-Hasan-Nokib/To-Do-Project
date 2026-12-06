@@ -60,8 +60,9 @@ async function processReminder(supabase: SupabaseClient, reminder: ClaimedRemind
       if (!reminder.email_enabled) return finish(supabase, reminder, { status: 'cancelled', last_error: 'Email reminders are turned off' });
       if (!reminder.email || !reminder.email_confirmed || !isValidEmail(reminder.email)) return finish(supabase, reminder, { status: 'failed', last_error: 'The account has no confirmed email address' });
       recipient = maskEmail(reminder.email);
-      const message = reminderEmail({ ...details, name: reminder.display_name || '', notes: reminder.task_notes || '', priority: reminder.task_priority, workspaceName: reminder.workspace_name, ...appLinks(reminder.task_id) });
-      result = await sendEmail({ to: reminder.email, toName: reminder.display_name || undefined, ...message, idempotencyKey: `task-reminder/${reminder.reminder_id}` });
+      const links = appLinks(reminder.task_id);
+      const message = reminderEmail({ ...details, name: reminder.display_name || '', notes: reminder.task_notes || '', priority: reminder.task_priority, workspaceName: reminder.workspace_name, ...links });
+      result = await sendEmail({ to: reminder.email, toName: reminder.display_name || undefined, ...message, idempotencyKey: `task-reminder/${reminder.reminder_id}`, unsubscribeUrl: links.settingsUrl });
     } else {
       if (!reminder.sms_enabled) return finish(supabase, reminder, { status: 'cancelled', last_error: 'SMS reminders are turned off' });
       if (!reminder.phone_e164 || !reminder.phone_verified) return finish(supabase, reminder, { status: 'failed', last_error: 'The account has no verified phone number' });

@@ -17,7 +17,24 @@
 import nodemailer from 'npm:nodemailer@6.9.16';
 import { type DeliveryResult, env, failed, isRetryableStatus, postWithTimeout, readBody, sanitizeError, sent } from './delivery.ts';
 
-export type EmailMessage = { to: string; toName?: string; subject: string; html: string; text: string; idempotencyKey?: string };
+// unsubscribeUrl becomes a List-Unsubscribe header. Gmail and Yahoo treat mail without one as more
+// likely to be spam, and show their own "Unsubscribe" link so people use it instead of "Report spam".
+export type EmailMessage = { to: string; toName?: string; subject: string; html: string; text: string; idempotencyKey?: string; unsubscribeUrl?: string | null };
+
+function extraHeaders(message: EmailMessage): Record<string, string> {
+  return message.unsubscribeUrl && /^https:\/\//.test(message.unsubscribeUrl) ? { 'List-Unsubscribe': `<${message.unsubscribeUrl}>` } : {};
+}
+
+// A mail server signs (DKIM) and authorises (SPF) only its own mailbox. If EMAIL_FROM names another
+// address than SMTP_USER, the message fails DMARC alignment and goes to spam (or Gmail rewrites the
+// From). So send from the login address, and keep the configured address as Reply-To.
+export function smtpSender(from: string, user: string, replyTo: string) {
+  const sender = parseAddress(from)!;
+  const login = user.trim();
+  const configuredReplyTo = replyTo ? parseAddress(replyTo) : null;
+  if (!isValidEmail(login) || sender.email.toLowerCase() === login.toLowerCase()) return { sender, replyTo: configuredReplyTo };
+  return { sender: { name: sender.name, email: login }, replyTo: configuredReplyTo || sender };
+}
 
 const PROVIDERS = ['resend', 'brevo', 'smtp'] as const;
 type Provider = typeof PROVIDERS[number];
@@ -78,6 +95,7 @@ async function sendWithResend(config: Config, message: EmailMessage): Promise<De
     body: JSON.stringify({
       from: config.from, to: [message.to], subject: message.subject, html: message.html, text: message.text,
       ...(config.replyTo ? { reply_to: config.replyTo } : {}),
+      ...(message.unsubscribeUrl ? { headers: extraHeaders(message) } : {}),
     }),
   });
   if (result.kind === 'timeout') return failed('Resend did not answer within 10 seconds.', Boolean(message.idempotencyKey));
@@ -98,6 +116,7 @@ async function sendWithBrevo(config: Config, message: EmailMessage): Promise<Del
       to: [{ email: message.to, ...(message.toName ? { name: message.toName.slice(0, 70) } : {}) }],
       subject: message.subject, htmlContent: message.html, textContent: message.text,
       ...(replyTo ? { replyTo: { email: replyTo.email } } : {}),
+      ...(message.unsubscribeUrl ? { headers: extraHeaders(message) } : {}),
     }),
   });
   // Brevo has no idempotency key, so a timed-out request is not retried: it may have been sent.
@@ -126,8 +145,7 @@ export function smtpOutcome(error: SmtpError): { error: string; retryable: boole
 }
 
 async function sendWithSmtp(config: Config, message: EmailMessage): Promise<DeliveryResult> {
-  const sender = parseAddress(config.from)!;
-  const replyTo = config.replyTo ? parseAddress(config.replyTo) : null;
+  const { sender, replyTo } = smtpSender(config.from, config.smtp.user, config.replyTo);
   const transport = nodemailer.createTransport({
     host: config.smtp.host, port: config.smtp.port, secure: config.smtp.port === 465,
     auth: { user: config.smtp.user, pass: config.smtp.password },
@@ -139,6 +157,7 @@ async function sendWithSmtp(config: Config, message: EmailMessage): Promise<Deli
       to: message.toName ? { name: message.toName.slice(0, 70), address: message.to } : message.to,
       subject: message.subject, html: message.html, text: message.text,
       ...(replyTo ? { replyTo: replyTo.email } : {}),
+      headers: extraHeaders(message),
     });
     if (info.rejected?.length) return failed('The mail server rejected the recipient address.');
     return sent(typeof info.messageId === 'string' ? info.messageId : null);
