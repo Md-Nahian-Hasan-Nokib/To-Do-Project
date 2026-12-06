@@ -11,3 +11,7 @@ verify_jwt = false
 # which works with both legacy and asymmetric JWT signing keys.
 [functions.notification-contact]
 verify_jwt = false
+
+# Called by signed-in users; the function verifies the access token itself, like notification-contact.
+[functions.ai-assist]
+verify_jwt = false
