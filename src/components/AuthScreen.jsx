@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarRange, Check, CloudOff, Eye, EyeOff, ListChecks, MailCheck, Users } from 'lucide-react';
+import { ArrowUp, CalendarRange, Check, CloudOff, Eye, EyeOff, ListChecks, MailCheck, Users } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { Brand, ThemeToggle } from './Brand';
 import { DayArcIllustration } from './DayArc';
@@ -47,6 +47,8 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [sentTo, setSentTo] = useState('');
   const [cooldown, setCooldown] = useState(0);
+  const [capsLock, setCapsLock] = useState(false);
+  const trackCapsLock = (event) => setCapsLock(Boolean(event.getModifierState?.('CapsLock')));
 
   useEffect(() => {
     if (cooldown <= 0) return undefined;
@@ -113,7 +115,7 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
         <h2>Plan the day you actually have.</h2>
         <p>Daylight puts your tasks on the clock, so you can see what fits before the evening does.</p>
         <ul className="auth-features">
-          {FEATURES.map(({ icon: FeatureIcon, text }) => <li key={text}><FeatureIcon size={17} aria-hidden="true" />{text}</li>)}
+          {FEATURES.map(({ icon: FeatureIcon, text }) => <li key={text}><span className="auth-feature-icon"><FeatureIcon size={16} aria-hidden="true" /></span>{text}</li>)}
         </ul>
       </div>
       <p className="auth-aside-foot">Personal tasks stay private to your account.</p>
@@ -150,7 +152,7 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
         <form className="auth-form" onSubmit={submit} noValidate={false}>
           {mode !== 'reset' && <div className="field">
             <label htmlFor="auth-email">Email address</label>
-            <input id="auth-email" type="email" autoComplete="email" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+            <input id="auth-email" type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
           </div>}
           {mode !== 'forgot' && <div className="field">
             <div className="field-label-row">
@@ -158,11 +160,12 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
               {mode === 'signin' && <button type="button" className="text-button" onClick={() => chooseMode('forgot')}>Forgot password?</button>}
             </div>
             <div className="password-input">
-              <input id="auth-password" type={showPassword ? 'text' : 'password'} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} required minLength={mode === 'signin' ? 1 : 10} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={mode === 'signin' ? 'Enter your password' : 'At least 10 characters'} aria-describedby={needsLength ? 'password-rule' : undefined} />
+              <input id="auth-password" type={showPassword ? 'text' : 'password'} autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} required minLength={mode === 'signin' ? 1 : 10} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={trackCapsLock} onKeyUp={trackCapsLock} onBlur={() => setCapsLock(false)} placeholder={mode === 'signin' ? 'Enter your password' : 'At least 10 characters'} aria-describedby={needsLength ? 'password-rule' : undefined} />
               <button type="button" className="password-reveal" onClick={() => setShowPassword((current) => !current)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>
                 {showPassword ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
               </button>
             </div>
+            {capsLock && <p className="field-hint is-warning" role="status"><ArrowUp size={14} aria-hidden="true" />Caps Lock is on</p>}
             {needsLength && <p id="password-rule" className={`field-hint ${lengthMet ? 'is-met' : ''}`}>
               <Check size={14} aria-hidden="true" />At least 10 characters{password.length > 0 && !lengthMet ? ` (${10 - password.length} to go)` : ''}
             </p>}
@@ -172,7 +175,9 @@ export default function AuthScreen({ onAuthenticated, initialMode = 'signin', on
           {needsConfirmation && <button type="button" className="button button-block" onClick={resendConfirmation} disabled={busy || cooldown > 0}>
             {cooldown > 0 ? `Resend confirmation email in ${cooldown}s` : 'Resend confirmation email'}
           </button>}
-          <button className="button button-primary button-block" type="submit" disabled={busy}>{busy ? copy.busy : copy.submit}</button>
+          <button className={`button button-primary button-block${busy ? ' is-busy' : ''}`} type="submit" disabled={busy} aria-busy={busy}>
+            {busy && <span className="button-spinner" aria-hidden="true" />}{busy ? copy.busy : copy.submit}
+          </button>
         </form>
         <p className="auth-switch">
           {mode === 'signin' ? <>New to Daylight? <button type="button" className="text-button" onClick={() => chooseMode('signup')}>Create an account</button></>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { formatTime, localDateKey } from '../lib/taskUtils';
 
 // The arc spans one calendar day: midnight on the left horizon, noon at the top, midnight on the right.
@@ -75,8 +75,10 @@ function relativeIn(due, now) {
 
 const STATE_LABEL = { done: 'Done', late: 'Overdue', open: 'Upcoming', next: 'Next up' };
 
-function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactive = false }) {
-  const [active, setActive] = useState(null);
+function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactive = false, pinnedId = null, sunOpacity = 1 }) {
+  const [hovered, setActive] = useState(null);
+  const active = hovered ?? pinnedId;
+  const glowId = `arc-sun-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [sunX, sunY] = pointAt(sunT);
   const isNight = sunT < 0.25 || sunT > 0.75;
   const ticks = [0.25, 0.5, 0.75].map((t) => {
@@ -87,10 +89,10 @@ function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactiv
   const tickLabels = { 0.25: '6 AM', 0.5: 'Noon', 0.75: '6 PM' };
 
   const tip = active === 'sun'
-    ? { x: sunX, y: sunY, title: 'Now', meta: nowLabel, state: 'now' }
+    ? { id: 'sun', x: sunX, y: sunY, title: 'Now', meta: nowLabel, state: 'now' }
     : markers.filter((marker) => marker.id === active).map((marker) => {
       const [x, y] = pointAt(marker.t);
-      return { x, y, title: marker.title, meta: marker.time, state: marker.state };
+      return { id: marker.id, x, y, title: marker.title, meta: marker.time, state: marker.state };
     })[0];
 
   const hoverProps = (id) => (interactive ? {
@@ -104,9 +106,9 @@ function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactiv
   return <div className={`day-arc-stage${isNight ? ' is-night' : ''}`}>
     <svg className="day-arc-svg" viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} role={interactive ? 'group' : 'img'} aria-label={label}>
       <defs>
-        <radialGradient id="arc-sun-glow">
-          <stop offset="0%" stopColor="var(--sun)" stopOpacity=".55" />
-          <stop offset="100%" stopColor="var(--sun)" stopOpacity="0" />
+        <radialGradient id={glowId}>
+          <stop offset="0%" className="arc-glow-stop" style={{ stopOpacity: 0.55 }} />
+          <stop offset="100%" className="arc-glow-stop" style={{ stopOpacity: 0 }} />
         </radialGradient>
       </defs>
       <line x1="6" x2="314" y1={BASE} y2={BASE} className="arc-horizon" />
@@ -132,14 +134,15 @@ function ArcGraphic({ sunT, settled = true, markers, label, nowLabel, interactiv
           <circle cx={x} cy={y} r="5.5" className="arc-marker-dot" />
         </g>;
       })}
-      <g className={`arc-sun-group${active === 'sun' ? ' is-active' : ''}`} {...hoverProps('sun')}
-        role={interactive ? 'img' : undefined} aria-label={interactive ? `Now, ${nowLabel}` : undefined}>
-        <circle cx={sunX} cy={sunY} r="26" fill="url(#arc-sun-glow)" className="arc-sun-glow" />
+      <g className={`arc-sun-group${active === 'sun' ? ' is-active' : ''}`} style={sunOpacity < 1 ? { opacity: sunOpacity } : undefined}
+        {...hoverProps('sun')} role={interactive ? 'img' : undefined} aria-label={interactive ? `Now, ${nowLabel}` : undefined}>
+        <circle cx={sunX} cy={sunY} r="26" fill={`url(#${glowId})`} className="arc-sun-glow" />
         <circle cx={sunX} cy={sunY} r="15" className="arc-sun-halo" />
         <circle cx={sunX} cy={sunY} r="8.5" className="arc-sun" />
       </g>
     </svg>
     {tip && <div
+      key={tip.id}
       className={`arc-tooltip is-${tip.state}${tip.x < 80 ? ' is-left' : tip.x > VIEW_W - 80 ? ' is-right' : ''}`}
       style={{ left: `${(tip.x / VIEW_W) * 100}%`, top: `${(tip.y / VIEW_H) * 100}%` }}
       aria-hidden="true"
@@ -200,13 +203,61 @@ export default function DayArc({ tasks }) {
   </section>;
 }
 
-/** Static version for the sign-in page: an example day, clearly not the user's data. */
+const DEMO_TASKS = [
+  { id: 'a', title: 'Morning review', time: '8:30 AM', t: 8.5 / 24 },
+  { id: 'b', title: 'Send draft', time: '11:00 AM', t: 11 / 24 },
+  { id: 'c', title: 'Team sync', time: '2:00 PM', t: 14 / 24 },
+  { id: 'd', title: 'Gym', time: '6:30 PM', t: 18.5 / 24 },
+];
+const DEMO_CYCLE_MS = 14000;
+const DEMO_STILL_T = 12.75 / 24;
+
+/** Maps one loop of the demo onto a day: a quick sunrise, an unhurried daytime, then a quick sunset. */
+function demoDayAt(phase) {
+  if (phase < 0.08) return (phase / 0.08) * 0.25;
+  if (phase < 0.88) return 0.25 + ((phase - 0.08) / 0.8) * 0.55;
+  return 0.8 + ((phase - 0.88) / 0.12) * 0.2;
+}
+
+/** Plays an example day on a loop: the sun crosses the sky and ticks tasks off as it passes them. */
+function useDemoDay(ref) {
+  const [reduced] = useState(prefersReducedMotion);
+  const [t, setT] = useState(() => (reduced ? DEMO_STILL_T : 0.25));
+  useEffect(() => {
+    if (reduced) return undefined;
+    let frame;
+    // Start the loop at dawn rather than midnight so the first thing people see is the sun coming up.
+    const started = performance.now() - 0.08 * DEMO_CYCLE_MS;
+    const step = (time) => {
+      // Skip the work while the illustration is hidden (for example on narrow screens).
+      if (ref.current?.offsetParent) setT(demoDayAt(((time - started) % DEMO_CYCLE_MS) / DEMO_CYCLE_MS));
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [reduced, ref]);
+  return t;
+}
+
+/** Animated example for the sign-in page: a sample day, clearly not the user's data. */
 export function DayArcIllustration() {
-  const sample = [
-    { id: 'a', title: 'Morning review', time: '8:30 AM', t: 8.5 / 24, state: 'done' },
-    { id: 'b', title: 'Send draft', time: '11:00 AM', t: 11 / 24, state: 'done' },
-    { id: 'c', title: 'Team sync', time: '2:00 PM', t: 14 / 24, state: 'next' },
-    { id: 'd', title: 'Gym', time: '6:30 PM', t: 18.5 / 24, state: 'open' },
-  ];
-  return <div className="day-arc day-arc-illustration" aria-hidden="true"><ArcGraphic sunT={12.75 / 24} markers={sample} label="" /></div>;
+  const ref = useRef(null);
+  const sunT = useDemoDay(ref);
+  const next = DEMO_TASKS.find((task) => task.t > sunT);
+  const markers = DEMO_TASKS.map((task) => ({ ...task, state: task.t <= sunT ? 'done' : task === next ? 'next' : 'open' }));
+  // Fade the sun at the horizon so the jump from midnight back to midnight isn't visible.
+  const sunOpacity = Math.max(0, Math.min(1, sunT / 0.06, (1 - sunT) / 0.06));
+  // The demo clock moves in 5-minute steps so the digits stay readable.
+  const minutes = Math.floor((sunT * 1440) / 5) * 5;
+  const clock = `${((Math.floor(minutes / 60) + 11) % 12) + 1}:${String(minutes % 60).padStart(2, '0')} ${minutes < 720 ? 'AM' : 'PM'}`;
+  const done = markers.filter((marker) => marker.state === 'done').length;
+  return <div className="day-arc day-arc-illustration" aria-hidden="true" ref={ref}>
+    <ArcGraphic sunT={sunT} markers={markers} label="" sunOpacity={sunOpacity} />
+    <div className="demo-caption">
+      <span className="demo-clock">{clock}</span>
+      <span className="demo-next" key={next?.id ?? 'rest'}>
+        {next ? <>Next: <strong>{next.title}</strong> · {next.time}</> : <>All {done} done. Evening’s yours.</>}
+      </span>
+    </div>
+  </div>;
 }
