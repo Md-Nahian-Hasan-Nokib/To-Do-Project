@@ -19,7 +19,7 @@ async function callAi(action, payload = {}) {
   }
 }
 
-/** True when the server has an AI key. Any failure means "not available", so the AI buttons stay hidden. */
+/** True when the server has a Claude key. Any failure means "not available", and the built-in assistant is used. */
 export async function aiAvailable() {
   const { data } = await callAi('status');
   return data?.configured === true;
@@ -57,4 +57,52 @@ export async function aiSuggestSteps(title, notes, existing = []) {
   const have = new Set(existing.map((step) => step.trim().toLowerCase()));
   const steps = (result.data?.steps || []).filter((step) => !have.has(step.trim().toLowerCase()));
   return steps.length ? { steps } : { error: 'The AI had no new steps to suggest for this task.' };
+}
+
+const knownCategories = (categories) => [...new Set([...categories, ...DEFAULT_CATEGORIES])].slice(0, 30);
+
+// The built-in assistant loads, and trains its models, the first time someone uses it.
+const loadAssistant = () => import('./assistant');
+
+/** The built-in assistant (src/lib/assistant), free and in the browser. Returns { drafts } or { error }. */
+export async function localReadTasks(text, categories = []) {
+  const { readTasks } = await loadAssistant();
+  const drafts = readTasks(text, { categories: knownCategories(categories) });
+  return drafts.length ? { drafts } : { error: 'No tasks found in that text. Say what needs doing and when, like “submit lab report Friday 5pm”.' };
+}
+
+/** Steps from the built-in assistant, leaving out ones the task already has. Returns { steps } or { error }. */
+export async function localSuggestSteps(title, notes, existing = []) {
+  const { suggestStepsFor } = await loadAssistant();
+  const { steps } = suggestStepsFor(title, notes, existing);
+  return steps.length ? { steps } : { error: 'No new steps to suggest for this task.' };
+}
+
+/**
+ * The assistant the app uses: Claude when the server has a key, otherwise the built-in one. When a
+ * Claude request fails (offline, daily limit reached), the built-in assistant answers instead.
+ */
+export function createAssistant(engine = 'local') {
+  if (engine !== 'claude') {
+    return {
+      engine: 'local',
+      read: localReadTasks,
+      suggestSteps: localSuggestSteps,
+    };
+  }
+  return {
+    engine: 'claude',
+    async read(text, categories) {
+      const result = await aiReadTasks(text, categories);
+      if (!result.error) return result;
+      const local = await localReadTasks(text, categories);
+      return local.drafts ? local : result;
+    },
+    async suggestSteps(title, notes, existing) {
+      const result = await aiSuggestSteps(title, notes, existing);
+      if (!result.error) return result;
+      const local = await localSuggestSteps(title, notes, existing);
+      return local.steps ? local : result;
+    },
+  };
 }

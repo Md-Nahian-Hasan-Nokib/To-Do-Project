@@ -163,15 +163,32 @@ End-to-end, once deployed:
 
 ## AI assistant
 
-Optional AI help, powered by Claude (`claude-opus-5-5`) through the `ai-assist` Edge Function:
+Three AI features, free by default:
 
-- **Fill with AI**: type a task in plain words, in English or Bangla, such as "submit lab report next Friday 5pm, important". The AI fills in the title, due date, priority, category, notes and steps, and the person checks them before pressing **Add task**. If the text holds several tasks, they open in the import preview instead.
+- **Fill with AI**: type a task in plain words, in English or Bangla, such as "submit lab report next Friday 5pm, important" or "gym every morning at 7am". The AI fills in the title, due date, repeat, priority, category and steps, and the person checks them before pressing **Add task**. If the text holds several tasks, they open in the import preview instead.
 - **Read with AI**: in **Import tasks → Paste a list**, paste a message, email or course outline; the AI picks out the tasks and deadlines and shows them in the import preview.
-- **Suggest steps with AI**: in a task's details, the AI adds 3–7 steps that aren't there yet. They're kept only when the person saves.
+- **Suggest steps with AI**: in a task's details, the AI adds steps that aren't there yet. They're kept only when the person saves.
 
-Nothing the AI returns is saved without the person confirming it. The buttons appear only when the server has an API key.
+Nothing the AI returns is saved without the person confirming it.
 
-### Setup
+### The built-in model (free, the default)
+
+Daylight has its own small AI model in [src/lib/assistant/](src/lib/assistant/). It runs in the browser, so it costs nothing, works offline and sends nothing anywhere. It loads (about 10 kB gzipped) and trains the first time someone presses an AI button.
+
+| Part | File | What it does |
+| --- | --- | --- |
+| Date and time parser | [dateParser.js](src/lib/assistant/dateParser.js) | Rules for "tomorrow 8pm", "next Friday", "by the 15th", "in 3 days", "every morning", and Bangla such as "আগামীকাল সকাল ১০টায়" and "প্রতি শুক্রবার". |
+| Text classifier | [naiveBayes.js](src/lib/assistant/naiveBayes.js) | A multinomial Naive Bayes model, trained when it loads, that picks a task's category and its kind (exam, bill, trip…). |
+| Training data | [trainingData.js](src/lib/assistant/trainingData.js) | Example tasks for each category and task type, in English and Bangla, and the step template for each task type. |
+| Assistant | [index.js](src/lib/assistant/index.js) | Combines them: removes date and priority words from the title, maps categories to the person's own (for example "Learning" to "Study"), finds the tasks in a message, and chooses steps. |
+
+On tasks it never saw in training ([heldOut.js](src/lib/assistant/heldOut.js)), it picks the right category 94% of the time and the right task type 100% of the time; the tests fail if either drops below 85%. When it isn't sure, it leaves the category empty and suggests general steps. To teach it more, add examples to `trainingData.js` and run `npx vitest run src/lib/assistant`.
+
+### Claude (optional)
+
+If the server has an Anthropic API key, the same buttons use Claude (`claude-opus-5-5`) through the `ai-assist` Edge Function instead, which understands freer writing. If a Claude request fails (offline, or the daily limit is reached), the built-in model answers instead. Hover over **Fill with AI** to see which one is in use.
+
+#### Setup
 
 1. Run the latest [supabase/schema.sql](supabase/schema.sql) in the SQL editor. It adds the `ai_usage` table that enforces the daily limit.
 2. Create an API key at [platform.claude.com](https://platform.claude.com) (Settings → API keys), then store it as a secret and deploy the function:

@@ -825,12 +825,72 @@ describe('Daylight account access', () => {
       : body.action === 'status' ? { data: { configured: true, dailyLimit: 30 }, error: null } : { data: answers[body.action], error: null }));
     const aiCall = (action) => mocks.invoke.mock.calls.find(([name, { body }]) => name === 'ai-assist' && body.action === action);
 
-    it('stays hidden when the server has no AI key', async () => {
+    // Waits until the app has asked the server about Claude and switched to it.
+    const fillButtonUsingClaude = async () => {
+      const button = await screen.findByRole('button', { name: 'Fill with AI' });
+      await waitFor(() => expect(button).toHaveAttribute('title', expect.stringContaining('Uses Claude')));
+      return button;
+    };
+    const localInput = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+
+    it('uses the free built-in assistant, in the browser, when the server has no Claude key', async () => {
+      const query = configureWorkspace([]);
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'remind me to pay the electricity bill tomorrow at 9am, urgent' } });
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('ai-assist', { body: { action: 'status' } }));
+      const fill = screen.getByRole('button', { name: 'Fill with AI' });
+      expect(fill).toHaveAttribute('title', expect.stringContaining('nothing leaves your browser'));
+      fireEvent.click(fill);
+
+      expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
+      expect(aiCall('tasks')).toBeUndefined();
+      const tomorrowAtNine = new Date();
+      tomorrowAtNine.setDate(tomorrowAtNine.getDate() + 1);
+      tomorrowAtNine.setHours(9, 0, 0, 0);
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('Pay the electricity bill');
+      expect(screen.getByLabelText('Due date and time')).toHaveValue(localInput(tomorrowAtNine));
+      expect(screen.getByLabelText('Category')).toHaveValue('Finance');
+      fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+
+      await waitFor(() => expect(query.insert).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Pay the electricity bill', priority: 'high', category: 'Finance', due_at: tomorrowAtNine.toISOString(),
+      })));
+    });
+
+    it('sets the repeat from words like “every day” with the built-in assistant', async () => {
       configureWorkspace([]);
       render(<App />);
-      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'Call mum' } });
-      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('ai-assist', { body: { action: 'status' } }));
-      expect(screen.queryByRole('button', { name: 'Fill with AI' })).not.toBeInTheDocument();
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'water the plants every day at 8am' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Fill with AI' }));
+
+      expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('Water the plants');
+      expect(screen.getByLabelText('Repeat')).toHaveValue('daily');
+    });
+
+    it('reads a pasted message into tasks with the built-in assistant', async () => {
+      configureWorkspace([]);
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Import tasks' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Paste a list' }));
+      fireEvent.change(screen.getByLabelText('Your list'), { target: { value: 'Hi all,\nThe project proposal is due on Thursday at 11:59 pm.\nThe midterm exam will be held next Sunday at 10am.\nThanks' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Read with AI' }));
+
+      const list = await screen.findByRole('list', { name: 'Tasks to import' });
+      expect(within(list).getByText('Finish project proposal')).toBeInTheDocument();
+      expect(within(list).getByText('Midterm exam')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Import 2 tasks' })).toBeInTheDocument();
+    });
+
+    it('suggests steps for the kind of task with the built-in assistant', async () => {
+      configureWorkspace([{ id: 'task-1', title: 'Study for the chemistry final', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Study for the chemistry final' }));
+      fireEvent.click(await screen.findByRole('button', { name: /Suggest steps with AI/ }));
+
+      expect(await screen.findByText(/Added 6 suggested steps/)).toBeInTheDocument();
+      expect(within(screen.getByRole('list', { name: 'Subtasks' })).getByText('List every topic the exam covers')).toBeInTheDocument();
+      expect(aiCall('steps')).toBeUndefined();
     });
 
     it('fills the new-task form from plain words, for the person to check before adding', async () => {
@@ -838,7 +898,7 @@ describe('Daylight account access', () => {
       withAi({ tasks: { tasks: [{ title: 'Submit lab report', due: '2026-12-11T17:00', priority: 'high', category: 'Learning', notes: 'Room 402', steps: ['Write intro', 'Add graphs'] }] } });
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'lab report fri 5pm important, room 402' } });
-      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+      fireEvent.click(await fillButtonUsingClaude());
 
       expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
       expect(aiCall('tasks')[1].body).toMatchObject({ text: 'lab report fri 5pm important, room 402', categories: expect.arrayContaining(['Work', 'Personal']) });
@@ -861,7 +921,7 @@ describe('Daylight account access', () => {
       ] } });
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'milk and pay the electricity bill by the 15th' } });
-      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+      fireEvent.click(await fillButtonUsingClaude());
 
       const list = await screen.findByRole('list', { name: 'Tasks to import' });
       expect(within(list).getByText('Pay electricity bill')).toBeInTheDocument();
@@ -869,25 +929,40 @@ describe('Daylight account access', () => {
       expect(screen.getByRole('button', { name: 'Import 1 task' })).toBeInTheDocument();
     });
 
+    const claudeLimitReached = () => mocks.invoke.mockImplementation((name, { body }) => {
+      if (name !== 'ai-assist') return Promise.resolve(NOTIFICATION_STATUS);
+      if (body.action === 'status') return Promise.resolve({ data: { configured: true }, error: null });
+      return Promise.resolve({ data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 429, json: async () => ({ error: 'You’ve used all 30 AI requests for today. They reset at midnight UTC.' }) } } });
+    });
+
+    it('lets the built-in assistant answer when Claude can’t', async () => {
+      configureWorkspace([]);
+      claudeLimitReached();
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'gym tomorrow 7am' } });
+      fireEvent.click(await fillButtonUsingClaude());
+
+      expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
+      expect(aiCall('tasks')).toBeDefined();
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('Gym');
+    });
+
     it('explains a failure instead of filling anything in', async () => {
       configureWorkspace([]);
-      mocks.invoke.mockImplementation((name, { body }) => {
-        if (name !== 'ai-assist') return Promise.resolve(NOTIFICATION_STATUS);
-        if (body.action === 'status') return Promise.resolve({ data: { configured: true }, error: null });
-        return Promise.resolve({ data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 429, json: async () => ({ error: 'You’ve used all 30 AI requests for today. They reset at midnight UTC.' }) } } });
-      });
+      claudeLimitReached();
       render(<App />);
-      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'gym' } });
-      fireEvent.click(await screen.findByRole('button', { name: 'Fill with AI' }));
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'thanks' } });
+      fireEvent.click(await fillButtonUsingClaude());
 
       expect(await screen.findByText(/used all 30 AI requests for today/)).toBeInTheDocument();
-      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('gym');
+      expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('thanks');
     });
 
     it('suggests new steps for a task, which are kept only when the person saves', async () => {
       const query = configureWorkspace([{ id: 'task-1', title: 'Plan trip to Sylhet', completed: false, created_at: '2026-11-25T00:00:00Z', subtasks: [{ id: 's1', title: 'Book hotel', completed: false }] }]);
       withAi({ steps: { steps: ['Book hotel', 'Buy bus tickets', 'Pack rain jacket'] } });
       render(<App />);
+      await fillButtonUsingClaude();
       fireEvent.click(await screen.findByRole('button', { name: 'Plan trip to Sylhet' }));
       fireEvent.click(await screen.findByRole('button', { name: /Suggest steps with AI/ }));
 

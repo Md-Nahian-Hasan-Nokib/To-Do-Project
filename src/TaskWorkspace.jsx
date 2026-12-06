@@ -26,7 +26,7 @@ import DeleteAccountDialog from './components/DeleteAccountDialog';
 import ImportDialog from './components/ImportDialog';
 import ExportDialog from './components/ExportDialog';
 import { toTaskRows } from './lib/importTasks';
-import { aiAvailable, aiReadTasks, aiSuggestSteps } from './lib/aiApi';
+import { aiAvailable, createAssistant } from './lib/aiApi';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
 
@@ -107,13 +107,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [pendingLink, setPendingLink] = useState(readPendingLink);
 
   const [dialog, setDialog] = useState(null); // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account' | 'import' | 'export'
-  // The AI buttons appear only when the server has an AI key. aiDrafts: tasks the AI found in the
-  // "Fill with AI" box, shown in the import preview when there's more than one.
-  const [aiEnabled, setAiEnabled] = useState(false);
+  // The AI assistant: the free built-in one, or Claude when the server has a key. aiDrafts: tasks
+  // the AI found in the "Fill with AI" box, shown in the import preview when there's more than one.
+  const [aiEngine, setAiEngine] = useState('local');
+  const assistant = useMemo(() => createAssistant(aiEngine), [aiEngine]);
   const [aiDrafts, setAiDrafts] = useState(null);
   useEffect(() => {
     let active = true;
-    aiAvailable().then((available) => { if (active) setAiEnabled(available); });
+    aiAvailable().then((available) => { if (active && available) setAiEngine('claude'); });
     return () => { active = false; };
   }, []);
   const composerRef = useRef(null);
@@ -624,7 +625,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     details: {
       openId: detailsTaskId, onOpen: openDetails, onClose: () => setDetailsTaskId(null), onSave: saveTaskDetails, saving: savingDetails,
       title: titleDraft, setTitle: setTitleDraft, notes: notesDraft, setNotes: setNotesDraft, subtasks: subtasksDraft, setSubtasks: setSubtasksDraft, subtaskDraft, setSubtaskDraft,
-      suggestSteps: aiEnabled ? aiSuggestSteps : null,
+      suggestSteps: assistant.suggestSteps,
     },
   };
   const spaceHandlers = (workspaces.length || currentWorkspace) ? {
@@ -674,7 +675,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
 
         <Composer ref={composerRef} placeholder={currentWorkspace ? `Add a task to ${scopeName}` : 'What needs doing?'} defaultReminderChoice={defaultReminderChoice}
           settings={notificationSettings} email={email} onOpenSettings={openNotificationSettings} onAdd={addTask} onInvalid={setError}
-          ai={aiEnabled ? { read: (text) => aiReadTasks(text, categories), onManyTasks: (drafts) => { setAiDrafts(drafts); setDialog('import'); } } : null}
+          ai={{ engine: assistant.engine, read: (text) => assistant.read(text, categories), onManyTasks: (drafts) => { setAiDrafts(drafts); setDialog('import'); } }}
           assignees={canAssign && members.length > 1 ? members : null} userId={userId} />
         <CategoryOptions />
 
@@ -762,7 +763,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     {dialog === 'export' && <ExportDialog open onClose={() => setDialog(null)} scopeName={scopeName} scopedTasks={scopedTasks} allTasks={tasks} spaceCount={workspaces.length}
       {...exportNames} onDone={(message) => { setDialog(null); setNotice(message); }} />}
     {dialog === 'import' && <ImportDialog open onClose={() => { setDialog(null); setAiDrafts(null); }} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks}
-      ai={aiEnabled ? { read: (text) => aiReadTasks(text, categories) } : null} initialDrafts={aiDrafts} />}
+      ai={{ read: (text) => assistant.read(text, categories) }} initialDrafts={aiDrafts} />}
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
   </div>;
 }

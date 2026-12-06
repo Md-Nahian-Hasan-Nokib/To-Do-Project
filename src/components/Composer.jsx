@@ -64,6 +64,7 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
     const [draft] = result.drafts;
     setTitle(draft.title); setDueAt(toLocalDateTime(draft.due_at)); setPriority(draft.priority); setCategory(draft.category); setNotes(draft.notes);
     setSteps(draft.subtasks.map((step) => step.title)); setAiFilled(true); setExpanded(true);
+    setRepeatRule(draft.due_at && ['daily', 'weekly', 'monthly'].includes(draft.repeat_rule) ? draft.repeat_rule : 'none');
     inputRef?.current?.focus();
   };
 
@@ -73,7 +74,7 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
       <input ref={inputRef} aria-label="New task" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={placeholder} maxLength={160} />
       <kbd className="composer-kbd" aria-hidden="true">N</kbd>
       {ai && <button className="button button-ghost composer-ai" type="button" onClick={fillWithAi} disabled={!title.trim() || aiBusy || busy} aria-label={aiBusy ? "Reading with AI" : "Fill with AI"}
-        title="Type something like “Submit lab report next Friday 5pm, important”, then let AI fill in the details">
+        title={`Type something like “Submit lab report next Friday 5pm, important”, then let AI fill in the details. ${ai.engine === 'claude' ? 'Uses Claude.' : 'Built-in AI: free, and nothing leaves your browser.'}`}>
         <Sparkles size={16} aria-hidden="true" /><span>{aiBusy ? 'Reading…' : 'Fill with AI'}</span>
       </button>}
       <button className={`button button-ghost composer-options ${hasOptions ? 'has-values' : ''}`} type="button" onClick={() => setExpanded((current) => !current)} aria-expanded={expanded} aria-controls="composer-options">
