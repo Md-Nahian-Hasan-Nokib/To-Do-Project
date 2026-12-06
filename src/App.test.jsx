@@ -206,16 +206,39 @@ describe('Daylight account access', () => {
     expect(screen.getByText('Submit lab report')).toBeInTheDocument();
   });
 
-  it('reports a successful import as a notice, not an error', async () => {
+  it('previews an imported file and reports a successful import as a notice, not an error', async () => {
     const query = configureWorkspace([]);
     query.insert.mockResolvedValue({ error: null });
-    const { container } = render(<App />);
+    render(<App />);
     await screen.findByRole('textbox', { name: 'New task' });
+    fireEvent.click(screen.getByRole('button', { name: 'Import tasks' }));
     const file = new File([JSON.stringify([{ title: 'Imported task' }])], 'backup.json', { type: 'application/json' });
-    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('Choose a file to import'), { target: { files: [file] } });
+
+    const list = await screen.findByRole('list', { name: 'Tasks to import' });
+    expect(within(list).getByText('Imported task')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Import 1 task' }));
 
     expect(await screen.findByText(/Imported 1 task into Personal/)).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('imports a pasted list, leaving out tasks the user unticks', async () => {
+    const query = configureWorkspace([]);
+    query.insert.mockResolvedValue({ error: null });
+    render(<App />);
+    await screen.findByRole('textbox', { name: 'New task' });
+    fireEvent.click(screen.getByRole('button', { name: 'Import tasks' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paste a list' }));
+    fireEvent.change(screen.getByLabelText('Your list'), { target: { value: '# Home\n- Buy milk\n- [x] Pay rent\n- Call plumber' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Preview tasks' }));
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Call plumber/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Import 2 tasks' }));
+
+    expect(await screen.findByText(/Imported 2 tasks into Personal/)).toBeInTheDocument();
+    const rows = query.insert.mock.calls.at(-1)[0];
+    expect(rows.map((row) => [row.title, row.category, row.completed])).toEqual([['Buy milk', 'Home', false], ['Pay rent', 'Home', true]]);
   });
   it('applies the default reminder to a task with a due time and confirms the schedule', async () => {
     const query = configureWorkspace([]);
