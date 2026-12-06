@@ -1,9 +1,9 @@
-import { CircleCheck, Plus, X } from 'lucide-react';
+import { CircleCheck, Plus, Upload, X } from 'lucide-react';
 
-export function EmptyState({ filter, query, hasAnyTasks, onClearSearch, onFocusComposer }) {
+export function EmptyState({ filter, query, hasAnyTasks, onClearSearch, onFocusComposer, onImport }) {
   let title; let body; let action = null;
   if (query) { title = `No tasks match “${query}”`; body = 'Check the spelling, or search by category, notes or steps instead.'; action = <button type="button" className="button button-quiet button-sm" onClick={onClearSearch}>Clear search</button>; }
-  else if (!hasAnyTasks) { title = 'Nothing planned yet'; body = 'Add your first task above. Give it a due time and it lands on today’s arc.'; action = <button type="button" className="button button-primary button-sm" onClick={onFocusComposer}><Plus size={15} aria-hidden="true" />Add a task</button>; }
+  else if (!hasAnyTasks) { title = 'Nothing planned yet'; body = 'Add your first task above, or bring in a list you already have from a spreadsheet or text file.'; action = <div className="empty-actions"><button type="button" className="button button-primary button-sm" onClick={onFocusComposer}><Plus size={15} aria-hidden="true" />Add a task</button>{onImport && <button type="button" className="button button-quiet button-sm" onClick={onImport}><Upload size={15} aria-hidden="true" />Import tasks</button>}</div>; }
   else if (filter === 'completed') { title = 'No completed tasks'; body = 'Tasks you check off appear here until you clear them.'; }
   else if (filter === 'today') { title = 'Nothing due today'; body = 'Tasks with a due date today will show up here.'; }
   else if (filter === 'overdue') { title = 'Nothing overdue'; body = 'Every task with a past due date is done. You’re on schedule.'; }
