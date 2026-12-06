@@ -5,7 +5,6 @@ export default function AccountMenu({ email, scopeName, onExport, onImport, onSi
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
-  const fileRef = useRef(null);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -25,7 +24,6 @@ export default function AccountMenu({ email, scopeName, onExport, onImport, onSi
       <span className="visually-hidden">Account menu for {email}</span>
       <ChevronDown size={15} aria-hidden="true" className="account-caret" />
     </button>
-    <input ref={fileRef} className="visually-hidden" type="file" accept="application/json,.json" tabIndex={-1} aria-hidden="true" onChange={onImport} />
     {open && <div className="menu" id="account-menu">
       <div className="menu-header">
         <span className="avatar avatar-lg" aria-hidden="true">{initial}</span>
@@ -35,9 +33,9 @@ export default function AccountMenu({ email, scopeName, onExport, onImport, onSi
         <button type="button" className="menu-item" onClick={run(onNotificationSettings)}><BellRing size={16} aria-hidden="true" />Notification settings</button>
       </div>
       <div className="menu-group">
-        <p className="menu-group-label">Backup for {scopeName}</p>
+        <p className="menu-group-label">Import &amp; export · {scopeName}</p>
         <button type="button" className="menu-item" onClick={run(onExport)}><Download size={16} aria-hidden="true" />Export tasks as JSON</button>
-        <button type="button" className="menu-item" onClick={() => { fileRef.current?.click(); setOpen(false); }}><Upload size={16} aria-hidden="true" />Import a backup</button>
+        <button type="button" className="menu-item" onClick={run(onImport)}><Upload size={16} aria-hidden="true" />Import tasks…</button>
       </div>
       <div className="menu-group">
         <button type="button" className="menu-item" onClick={run(onSignOut)}><LogOut size={16} aria-hidden="true" />Sign out</button>

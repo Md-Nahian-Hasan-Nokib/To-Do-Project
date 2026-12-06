@@ -23,6 +23,8 @@ import CalendarView from './components/CalendarView';
 import Composer from './components/Composer';
 import Dialog from './components/Dialog';
 import DeleteAccountDialog from './components/DeleteAccountDialog';
+import ImportDialog from './components/ImportDialog';
+import { toTaskRows } from './lib/importTasks';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
 
@@ -572,7 +574,6 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     setNotice(`Imported ${plural(rows.length, 'task')} into ${scopeName}.`);
     return {};
   };
-  const importTitles = useMemo(() => scopedTasks.map((task) => task.title), [scopedTasks]);
 
   // --- Spaces ------------------------------------------------------------------------------
   const createSpace = async (details) => {
@@ -644,7 +645,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
-          <AccountMenu email={email} scopeName={scopeName} onExport={exportTasks} onImport={importTasks} onSignOut={onSignOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
+          <AccountMenu email={email} scopeName={scopeName} onExport={exportTasks} onImport={() => setDialog('import')} onSignOut={onSignOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
         </div>
       </header>
 
@@ -707,7 +708,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
 
         {view === 'list' ? <div className="task-panel" aria-live="polite" aria-busy={loading}>
           {loading ? <SkeletonRows /> : visibleTasks.length === 0
-            ? <EmptyState filter={filter} query={query} hasAnyTasks={scopedTasks.length > 0} onClearSearch={() => setQuery('')} onFocusComposer={() => composerRef.current?.focus()} />
+            ? <EmptyState filter={filter} query={query} hasAnyTasks={scopedTasks.length > 0} onClearSearch={() => setQuery('')} onFocusComposer={() => composerRef.current?.focus()} onImport={() => setDialog('import')} />
             : taskGroups.map((group) => <section className={`task-group group-${group.id}`} key={group.id} aria-label={showGroupHeadings || taskGroups.length > 1 ? group.label : FILTER_TITLES[filter]}>
               {(showGroupHeadings || taskGroups.length > 1) && <h3 className="task-group-title">{group.label}<span>{group.tasks.length}</span></h3>}
               {group.tasks.map((task) => <TaskRow key={task.id} task={task} now={now} onToggle={toggleTask} onDelete={deleteTask} due={rowHandlers.due} details={rowHandlers.details} reminders={reminderHandlers} space={spaceHandlers}
@@ -749,6 +750,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={() => setMoveRequest(null)}>Cancel</button><button type="button" className="button button-primary" onClick={confirmMove}>Move task</button></div>
     </Dialog>
 
+    <ImportDialog open={dialog === 'import'} onClose={() => setDialog(null)} scopeName={scopeName} existingTitles={dialog === 'import' ? scopedTasks.map((task) => task.title) : []} onImport={importTasks} />
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
   </div>;
 }
