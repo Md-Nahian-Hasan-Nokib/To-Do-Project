@@ -20,6 +20,7 @@ const FIELD_ALIASES = {
   category: ['category', 'list', 'listname', 'project', 'section', 'tag', 'tags', 'label', 'labels'],
   completed: ['completed', 'done', 'status', 'complete', 'iscompleted', 'state', 'checked'],
   repeat: ['repeatrule', 'repeat', 'recurrence', 'recurring'],
+  steps: ['steps', 'subtasks', 'checklist'],
   type: ['type'],
 };
 const keyOf = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -107,7 +108,10 @@ function toDraft(record, stats, extra = {}) {
   if (due.unreadable) stats.unreadableDates += 1;
   const repeat = parseRepeat(fields.repeat);
   const category = Array.isArray(fields.category) ? fields.category[0] : String(fields.category ?? extra.category ?? '').split(/[,;|]/)[0];
-  const subtasks = Array.isArray(record.subtasks) ? record.subtasks : extra.subtasks || [];
+  // A spreadsheet from Daylight's export lists steps one per line, as "[x] Step" or "[ ] Step".
+  const subtasks = Array.isArray(record.subtasks) ? record.subtasks
+    : typeof fields.steps === 'string' ? fields.steps.split(/\r?\n/).map((line) => line.trim().replace(BULLET, '')).filter(Boolean).map((line) => ({ title: line.replace(CHECKBOX, ''), completed: /^\[[xX]\]/.test(line) }))
+    : extra.subtasks || [];
   return {
     title: title.slice(0, MAX_TITLE),
     due_at: due.value,
@@ -169,7 +173,8 @@ function parseCsv(text, stats) {
   const typeColumn = headers.findIndex((header) => FIELD_BY_KEY[keyOf(header)] === 'type');
   let section = '';
   return rows.slice(1).map((cells) => {
-    const record = Object.fromEntries(headers.map((header, index) => [header, cells[index] ?? '']));
+    // Daylight's export puts ' before a cell starting with = + - @ so spreadsheets don't run it as a formula.
+    const record = Object.fromEntries(headers.map((header, index) => [header, (cells[index] ?? '').replace(/^'(?=[=+\-@])/, '')]));
     // Exports such as Todoist mark rows as task, section or note: sections become the category.
     if (typeColumn >= 0) {
       const type = clean(cells[typeColumn]).toLowerCase();

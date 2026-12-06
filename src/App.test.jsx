@@ -223,6 +223,35 @@ describe('Daylight account access', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('downloads only the chosen tasks as a spreadsheet from the account menu', async () => {
+    configureWorkspace([
+      { id: 'a', title: 'Write essay', completed: false, created_at: '2026-11-20T00:00:00Z', due_at: null, priority: 'high', category: 'Learning', notes: '', subtasks: [], repeat_rule: 'none' },
+      { id: 'b', title: 'Old chore', completed: true, created_at: '2026-11-19T00:00:00Z', due_at: null, priority: 'normal', category: '', notes: '', subtasks: [], repeat_rule: 'none' },
+    ]);
+    const blobs = [];
+    const createObjectURL = vi.fn((blob) => { blobs.push(blob); return 'blob:export'; });
+    vi.stubGlobal('URL', Object.assign(Object.create(URL), { createObjectURL, revokeObjectURL: vi.fn() }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(<App />);
+      await screen.findByText('Write essay');
+      fireEvent.click(screen.getByRole('button', { name: /Account menu for/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Download my tasks…' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Not done (1)' }));
+      expect(screen.getByRole('radio', { name: /Spreadsheet/ })).toBeChecked();
+      fireEvent.click(screen.getByRole('button', { name: 'Download 1 task' }));
+
+      expect(await screen.findByText('Downloaded 1 task from Personal.')).toBeInTheDocument();
+      const csv = await blobs[0].text();
+      expect(csv).toContain('Write essay,,High,Learning');
+      expect(csv).not.toContain('Old chore');
+      expect(click).toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('imports a pasted list, leaving out tasks the user unticks', async () => {
     const query = configureWorkspace([]);
     query.insert.mockResolvedValue({ error: null });

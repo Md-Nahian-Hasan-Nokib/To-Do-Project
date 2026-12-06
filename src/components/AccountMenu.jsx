@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BellRing, ChevronDown, Download, LogOut, Trash2, Upload } from 'lucide-react';
 
-export default function AccountMenu({ email, scopeName, onExport, onImport, onSignOut, onDeleteAccount, onNotificationSettings }) {
+export default function AccountMenu({ email, onExport, onImport, onSignOut, onDeleteAccount, onNotificationSettings }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -33,8 +33,8 @@ export default function AccountMenu({ email, scopeName, onExport, onImport, onSi
         <button type="button" className="menu-item" onClick={run(onNotificationSettings)}><BellRing size={16} aria-hidden="true" />Notification settings</button>
       </div>
       <div className="menu-group">
-        <p className="menu-group-label">Import &amp; export · {scopeName}</p>
-        <button type="button" className="menu-item" onClick={run(onExport)}><Download size={16} aria-hidden="true" />Export tasks as JSON</button>
+        <p className="menu-group-label">Your tasks</p>
+        <button type="button" className="menu-item" onClick={run(onExport)}><Download size={16} aria-hidden="true" />Download my tasks…</button>
         <button type="button" className="menu-item" onClick={run(onImport)}><Upload size={16} aria-hidden="true" />Import tasks…</button>
       </div>
       <div className="menu-group">

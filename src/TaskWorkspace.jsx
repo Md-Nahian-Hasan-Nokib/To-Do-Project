@@ -24,6 +24,7 @@ import Composer from './components/Composer';
 import Dialog from './components/Dialog';
 import DeleteAccountDialog from './components/DeleteAccountDialog';
 import ImportDialog from './components/ImportDialog';
+import ExportDialog from './components/ExportDialog';
 import { toTaskRows } from './lib/importTasks';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
@@ -546,17 +547,11 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     refreshReminders();
   };
 
-  const exportTasks = () => {
-    const file = new Blob([JSON.stringify(scopedTasks, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `daylight-tasks-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice(`Exported ${plural(scopedTasks.length, 'task')} from ${scopeName}.`);
+  // Names used in downloaded files. Members are only loaded for the open space, so an assignee in
+  // another space is shown as "Another member".
+  const exportNames = {
+    spaceName: (id) => (!id ? 'Personal' : workspaces.find((workspace) => workspace.id === id)?.name || 'Shared space'),
+    assigneeName: (id) => (id === userId ? 'Me' : people.get(id)?.email || 'Another member'),
   };
   // Drafts come from ImportDialog, already parsed, previewed and chosen by the user.
   const importTasks = async (drafts) => {
@@ -645,7 +640,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
-          <AccountMenu email={email} scopeName={scopeName} onExport={exportTasks} onImport={() => setDialog('import')} onSignOut={onSignOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
+          <AccountMenu email={email} onExport={() => setDialog('export')} onImport={() => setDialog('import')} onSignOut={onSignOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
         </div>
       </header>
 
@@ -750,6 +745,8 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       <div className="dialog-actions"><button type="button" className="button button-ghost" onClick={() => setMoveRequest(null)}>Cancel</button><button type="button" className="button button-primary" onClick={confirmMove}>Move task</button></div>
     </Dialog>
 
+    {dialog === 'export' && <ExportDialog open onClose={() => setDialog(null)} scopeName={scopeName} scopedTasks={scopedTasks} allTasks={tasks} spaceCount={workspaces.length}
+      {...exportNames} onDone={(message) => { setDialog(null); setNotice(message); }} />}
     {dialog === 'import' && <ImportDialog open onClose={() => setDialog(null)} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks} />}
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
   </div>;

@@ -858,3 +858,17 @@ html[data-theme='dark'] .switch-thumb { background: var(--ink); }
 .import-tag.is-warning { background: var(--sun-soft); color: var(--sun-ink); }
 .import-notes { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .import-back { margin-right: auto; }
+
+/* Export dialog */
+.export-field { display: grid; gap: 7px; }
+.export-formats { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.export-formats legend { margin-bottom: 7px; }
+.export-format { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-m); cursor: pointer; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.export-format:hover { border-color: var(--line-strong); }
+.export-format.is-selected { border-color: var(--pine); background: var(--pine-soft); }
+.export-format:focus-within { box-shadow: var(--ring); }
+.export-format input { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--pine); }
+.export-format svg { color: var(--pine); }
+.export-format > span { display: grid; gap: 2px; }
+.export-format strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+.export-format > span > span { color: var(--muted); font-size: 12.5px; line-height: 1.45; }

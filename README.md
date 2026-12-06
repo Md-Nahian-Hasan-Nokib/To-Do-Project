@@ -17,7 +17,7 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 - Email and SMS task reminders, sent by the server at the chosen time even when Daylight is closed
 - Notification settings with phone verification, default reminder timing, test messages and delivery status
 - Optional browser push reminders through a Supabase Edge Function and scheduled job
-- JSON task backup export and import
+- Download tasks as a spreadsheet (CSV), printable checklist, calendar file (.ics) or full JSON backup, from one list or all of them; import from CSV, text or Markdown lists, pasted text, Google Tasks or a Daylight backup, with a preview first
 - Account deletion after password confirmation
 
 ## Tech stack

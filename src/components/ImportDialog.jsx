@@ -2,22 +2,13 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, Check, Download, FileUp, Upload } from 'lucide-react';
 import Dialog from './Dialog';
 import { CSV_TEMPLATE, FORMAT_LABELS, IMPORT_ACCEPT, parseImport } from '../lib/importTasks';
+import { UTF8_BOM, downloadFile } from '../lib/exportTasks';
 import { formatDueDate } from '../lib/taskUtils';
 
 const PASTE_PLACEHOLDER = 'One task per line, for example:\n- Buy groceries\n- [x] Email the professor\n  - Attach the report\n# Work\n- Prepare slides';
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const titleKey = (title) => title.trim().toLowerCase();
-
-function downloadTemplate() {
-  const url = URL.createObjectURL(new Blob([CSV_TEMPLATE], { type: 'text/csv' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'daylight-import-template.csv';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+const downloadTemplate = () => downloadFile(`${UTF8_BOM}${CSV_TEMPLATE}`, 'daylight-import-template.csv', 'text/csv;charset=utf-8');
 
 /**
  * Import tasks from a file (CSV, text, Markdown, Daylight or Google Tasks JSON) or pasted text.
