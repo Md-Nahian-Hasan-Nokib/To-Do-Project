@@ -556,47 +556,23 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     setNotice(`Exported ${plural(scopedTasks.length, 'task')} from ${scopeName}.`);
   };
-  const importTasks = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (!Array.isArray(parsed) || parsed.length > 500) throw new Error('Choose a Daylight JSON backup with no more than 500 tasks.');
-      const seriesIds = new Map();
-      const rows = parsed.map((item) => {
-        if (!item || typeof item.title !== 'string' || !item.title.trim() || item.title.trim().length > 160) throw new Error('The backup includes a task with an invalid title.');
-        const repeatRule = ['daily', 'weekly', 'monthly'].includes(item.repeat_rule) ? item.repeat_rule : 'none';
-        if (repeatRule !== 'none' && !item.due_at) throw new Error('Repeating tasks in the backup need a due date.');
-        if (item.due_at && Number.isNaN(new Date(item.due_at).getTime())) throw new Error('The backup includes a task with an invalid due date.');
-        let seriesId = null;
-        if (repeatRule !== 'none') {
-          const oldId = item.series_id || `import-${item.title}`;
-          if (!seriesIds.has(oldId)) seriesIds.set(oldId, crypto.randomUUID());
-          seriesId = seriesIds.get(oldId);
-        }
-        return {
-          id: crypto.randomUUID(), created_at: new Date().toISOString(), title: item.title.trim(), completed: Boolean(item.completed), due_at: item.due_at ? new Date(item.due_at).toISOString() : null,
-          priority: ['low', 'normal', 'high'].includes(item.priority) ? item.priority : 'normal', category: typeof item.category === 'string' ? item.category.slice(0, 32) : '', notes: typeof item.notes === 'string' ? item.notes.slice(0, 4000) : '',
-          subtasks: Array.isArray(item.subtasks) ? item.subtasks.slice(0, 100).filter((step) => step && typeof step.title === 'string').map((step) => ({ id: crypto.randomUUID(), title: step.title.slice(0, 160), completed: Boolean(step.completed) })) : [],
-          repeat_rule: repeatRule, series_id: seriesId, workspace_id: workspaceChoice === 'personal' ? null : workspaceChoice,
-        };
-      });
-      if (!rows.length) throw new Error('This backup has no tasks to import.');
-      const queueAll = () => { if (enqueue(...rows.map((row) => ({ type: 'insert', row })))) setTasks((current) => [...rows, ...current]); };
-      if (!navigator.onLine) queueAll();
-      else {
-        const { error: importError } = await supabase.from('tasks').insert(rows);
-        if (importError && isNetworkFailure(importError)) queueAll();
-        else if (importError) throw importError;
-        else await refreshTasks();
-      }
-      setError('');
-      setNotice(`Imported ${plural(rows.length, 'task')} into ${scopeName}.`);
-    } catch (importError) {
-      setError(importError.message || 'This file couldn’t be imported. Choose a valid Daylight JSON backup.');
+  // Drafts come from ImportDialog, already parsed, previewed and chosen by the user.
+  const importTasks = async (drafts) => {
+    const rows = toTaskRows(drafts, workspaceChoice === 'personal' ? null : workspaceChoice);
+    const queueAll = () => { if (enqueue(...rows.map((row) => ({ type: 'insert', row })))) setTasks((current) => [...rows, ...current]); };
+    if (!navigator.onLine) queueAll();
+    else {
+      const { error: importError } = await supabase.from('tasks').insert(rows);
+      if (importError && isNetworkFailure(importError)) queueAll();
+      else if (importError) return { error: importError.message || 'The tasks couldn’t be imported. Try again.' };
+      else await refreshTasks();
     }
+    setDialog(null);
+    setError('');
+    setNotice(`Imported ${plural(rows.length, 'task')} into ${scopeName}.`);
+    return {};
   };
+  const importTitles = useMemo(() => scopedTasks.map((task) => task.title), [scopedTasks]);
 
   // --- Spaces ------------------------------------------------------------------------------
   const createSpace = async (details) => {

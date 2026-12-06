@@ -77,7 +77,7 @@ export function parseDue(value, time = '', locale = (typeof navigator !== 'undef
     date = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), Number(iso[4]), Number(iso[5]));
     hasTime = true;
   } else if (numeric) {
-    let [first, second] = [Number(numeric[1]), Number(numeric[2])];
+    const [first, second] = [Number(numeric[1]), Number(numeric[2])];
     const monthFirst = second > 12 || (first <= 12 && /^en-US$/i.test(locale));
     const [month, day] = monthFirst ? [first, second] : [second, first];
     const year = numeric[3].length === 2 ? 2000 + Number(numeric[3]) : Number(numeric[3]);
