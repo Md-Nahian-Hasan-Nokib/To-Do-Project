@@ -227,7 +227,7 @@ function detectFormat(text, fileName) {
   return 'text';
 }
 
-export const FORMAT_LABELS = { json: 'JSON', csv: 'spreadsheet (CSV)', text: 'text list' };
+export const FORMAT_LABELS = { json: 'JSON', csv: 'spreadsheet (CSV)', text: 'text list', ai: 'read by AI: check the dates' };
 
 /**
  * Reads tasks from file or pasted text.

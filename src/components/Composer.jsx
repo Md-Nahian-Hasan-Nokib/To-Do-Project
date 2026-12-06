@@ -1,7 +1,8 @@
 import { forwardRef, useState } from 'react';
-import { Plus, SlidersHorizontal } from 'lucide-react';
+import { Plus, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import ReminderFields from './ReminderFields';
 import { reminderColumns } from '../lib/reminders';
+import { toLocalDateTime } from '../lib/taskUtils';
 
 const PRIORITY_OPTIONS = [{ id: 'low', label: 'Low' }, { id: 'normal', label: 'Normal' }, { id: 'high', label: 'High' }];
 
@@ -9,7 +10,9 @@ const PRIORITY_OPTIONS = [{ id: 'low', label: 'Low' }, { id: 'normal', label: 'N
  * The "add a task" form. It owns its draft state, validates it, and hands a ready-to-save task to
  * `onAdd`, which resolves to true when the task was accepted (then the form resets).
  */
-const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoice, settings, email, onOpenSettings, onAdd, onInvalid, assignees, userId }, inputRef) {
+// With `ai` ({ read(text), onManyTasks(drafts) }), a "Fill with AI" button reads the typed text: one task fills
+// the form for the person to check, several open the import preview.
+const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoice, settings, email, onOpenSettings, onAdd, onInvalid, assignees, userId, ai }, inputRef) {
   const [title, setTitle] = useState('');
   const [dueAt, setDueAt] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -22,11 +25,14 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
   const [reminderChannel, setReminderChannel] = useState('default');
   const [assignedTo, setAssignedTo] = useState('');
   const [busy, setBusy] = useState(false);
+  const [steps, setSteps] = useState([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiFilled, setAiFilled] = useState(false);
 
   // Until the user picks a reminder, a task with a due time gets their default reminder.
   const reminder = reminderPick ?? (dueAt ? defaultReminderChoice : 'none');
-  const hasOptions = Boolean(assignedTo || dueAt || category || notes || priority !== 'normal' || repeatRule !== 'none' || reminderPick !== null);
-  const resetDetails = () => { setAssignedTo(''); setDueAt(''); setPriority('normal'); setCategory(''); setNotes(''); setRepeatRule('none'); setReminderPick(null); setReminderAt(''); setReminderChannel('default'); };
+  const hasOptions = Boolean(assignedTo || dueAt || category || notes || steps.length || priority !== 'normal' || repeatRule !== 'none' || reminderPick !== null);
+  const resetDetails = () => { setSteps([]); setAiFilled(false); setAssignedTo(''); setDueAt(''); setPriority('normal'); setCategory(''); setNotes(''); setRepeatRule('none'); setReminderPick(null); setReminderAt(''); setReminderChannel('default'); };
 
   const invalid = (message) => { onInvalid(message); setExpanded(true); };
   const submit = async (event) => {
@@ -39,7 +45,7 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
     setBusy(true);
     try {
       const accepted = await onAdd({
-        title: trimmed, dueAt: dueAt ? new Date(dueAt).toISOString() : null, priority, category: category.trim(), notes: notes.trim(), repeatRule,
+        title: trimmed, dueAt: dueAt ? new Date(dueAt).toISOString() : null, priority, category: category.trim(), notes: notes.trim(), repeatRule, steps,
         reminder: reminderColumns(reminder, reminderAt, reminder === 'none' ? 'default' : reminderChannel),
         assignedTo: assignees && assignees.some((member) => member.user_id === assignedTo) ? assignedTo : null,
       });
@@ -47,17 +53,36 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
     } finally { setBusy(false); }
   };
 
+  const fillWithAi = async () => {
+    const text = title.trim();
+    if (!text || aiBusy) return;
+    setAiBusy(true);
+    const result = await ai.read(text);
+    setAiBusy(false);
+    if (result.error) { onInvalid(result.error); return; }
+    if (result.drafts.length > 1) { ai.onManyTasks(result.drafts); setTitle(''); return; }
+    const [draft] = result.drafts;
+    setTitle(draft.title); setDueAt(toLocalDateTime(draft.due_at)); setPriority(draft.priority); setCategory(draft.category); setNotes(draft.notes);
+    setSteps(draft.subtasks.map((step) => step.title)); setAiFilled(true); setExpanded(true);
+    inputRef?.current?.focus();
+  };
+
   return <form className={`composer ${expanded ? 'is-expanded' : ''}`} onSubmit={submit}>
     <div className="composer-line">
       <Plus size={19} className="composer-icon" aria-hidden="true" />
       <input ref={inputRef} aria-label="New task" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={placeholder} maxLength={160} />
       <kbd className="composer-kbd" aria-hidden="true">N</kbd>
+      {ai && <button className="button button-ghost composer-ai" type="button" onClick={fillWithAi} disabled={!title.trim() || aiBusy || busy}
+        title="Type something like “Submit lab report next Friday 5pm, important”, then let AI fill in the details">
+        <Sparkles size={16} aria-hidden="true" /><span>{aiBusy ? 'Reading…' : 'Fill with AI'}</span>
+      </button>}
       <button className={`button button-ghost composer-options ${hasOptions ? 'has-values' : ''}`} type="button" onClick={() => setExpanded((current) => !current)} aria-expanded={expanded} aria-controls="composer-options">
         <SlidersHorizontal size={16} aria-hidden="true" /><span>Details</span>{hasOptions && <span className="dot" aria-label="(set)" />}
       </button>
       <button className="button button-primary" type="submit" disabled={!title.trim() || busy}>{busy ? 'Adding…' : 'Add task'}</button>
     </div>
     {expanded && <div className="composer-fields" id="composer-options">
+      {aiFilled && <p className="composer-ai-note composer-wide" role="status"><Sparkles size={14} aria-hidden="true" />Filled in by AI. Check the details, then add the task.</p>}
       <div className="field">
         <label className="field-label" htmlFor="new-task-due">Due date and time</label>
         <input id="new-task-due" type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} />
@@ -87,6 +112,15 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
         <label className="field-label" htmlFor="new-task-notes">Description <span className="field-label-count">Optional</span></label>
         <textarea id="new-task-notes" rows={2} maxLength={4000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Context, links or instructions" />
       </div>
+      {steps.length > 0 && <div className="field composer-wide">
+        <span className="field-label">Steps <span className="field-label-count">{steps.length}</span></span>
+        <ul className="subtask-list" aria-label="Steps for the new task">
+          {steps.map((step, index) => <li key={`${index}-${step}`} className="subtask">
+            <span>{step}</span>
+            <button type="button" className="icon-button icon-button-sm" onClick={() => setSteps((current) => current.filter((_, position) => position !== index))} aria-label={`Remove step ${step}`}><X size={14} aria-hidden="true" /></button>
+          </li>)}
+        </ul>
+      </div>}
       <div className="composer-reminder">
         {assignedTo && assignedTo !== userId && reminder !== 'none' && <p className="field-note">The reminder goes to the person you assign.</p>}
         <ReminderFields idPrefix="new-task" choice={reminder} onChoice={setReminderPick} customAt={reminderAt} onCustomAt={setReminderAt}

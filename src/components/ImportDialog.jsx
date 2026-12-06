@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Check, Download, FileUp, Upload } from 'lucide-react';
+import { ArrowLeft, Check, Download, FileUp, Sparkles, Upload } from 'lucide-react';
 import Dialog from './Dialog';
 import { CSV_TEMPLATE, FORMAT_LABELS, IMPORT_ACCEPT, parseImport } from '../lib/importTasks';
 import { UTF8_BOM, downloadFile } from '../lib/exportTasks';
@@ -14,27 +14,46 @@ const downloadTemplate = () => downloadFile(`${UTF8_BOM}${CSV_TEMPLATE}`, 'dayli
  * Import tasks from a file (CSV, text, Markdown, Daylight or Google Tasks JSON) or pasted text.
  * Shows what will be added, lets the person untick tasks, and unticks ones already in the list.
  */
-export default function ImportDialog({ open, onClose, scopeName, existingTitles, onImport }) {
+// With `ai` ({ read(text) }), pasted text can also be read by AI. `initialDrafts` opens straight on the
+// preview, for tasks the AI already found from the "Fill with AI" box.
+export default function ImportDialog({ open, onClose, scopeName, existingTitles, onImport, ai, initialDrafts }) {
+  const existing = useMemo(() => new Set(existingTitles.map(titleKey)), [existingTitles]);
+  const previewOf = (result, name) => {
+    const duplicates = result.drafts.map((draft, index) => (existing.has(titleKey(draft.title)) ? index : -1)).filter((index) => index >= 0);
+    return {
+      preview: { skipped: 0, unreadableDates: 0, ...result, name, duplicates: new Set(duplicates) },
+      selected: new Set(result.drafts.map((_, index) => index).filter((index) => !duplicates.includes(index))),
+    };
+  };
+  const initial = initialDrafts?.length ? previewOf({ format: 'ai', drafts: initialDrafts }, '') : null;
+
   const [source, setSource] = useState('file');
   const [pasted, setPasted] = useState('');
-  const [preview, setPreview] = useState(null);
-  const [selected, setSelected] = useState(() => new Set());
+  const [preview, setPreview] = useState(initial?.preview || null);
+  const [selected, setSelected] = useState(() => initial?.selected || new Set());
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const existing = useMemo(() => new Set(existingTitles.map(titleKey)), [existingTitles]);
+  const show = (result, name) => {
+    const next = previewOf(result, name);
+    setPreview(next.preview);
+    setSelected(next.selected);
+    setError('');
+  };
 
   const read = (text, name) => {
-    try {
-      const result = parseImport(text, name);
-      const duplicates = result.drafts.map((draft, index) => (existing.has(titleKey(draft.title)) ? index : -1)).filter((index) => index >= 0);
-      setPreview({ ...result, name, duplicates: new Set(duplicates) });
-      setSelected(new Set(result.drafts.map((_, index) => index).filter((index) => !duplicates.includes(index))));
-      setError('');
-    } catch (readError) {
-      setError(readError.message);
-    }
+    try { show(parseImport(text, name), name); } catch (readError) { setError(readError.message); }
+  };
+
+  const readWithAi = async () => {
+    if (!pasted.trim() || aiBusy) return;
+    setAiBusy(true); setError('');
+    const result = await ai.read(pasted);
+    setAiBusy(false);
+    if (result.error) setError(result.error);
+    else show({ format: 'ai', drafts: result.drafts }, '');
   };
 
   const readFile = async (file) => {
@@ -60,7 +79,7 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
 
   const allSelected = preview && selected.size === preview.drafts.length;
   const description = preview
-    ? `Found ${plural(preview.drafts.length, 'task')} in ${preview.name || 'your pasted text'} (${FORMAT_LABELS[preview.format]}). Untick any you don’t want.`
+    ? `Found ${plural(preview.drafts.length, 'task')} in ${preview.name || 'your text'} (${FORMAT_LABELS[preview.format]}). Untick any you don’t want.`
     : `Add tasks to ${scopeName} from a spreadsheet, a list, or a Daylight backup.`;
 
   return <Dialog open={open} onClose={onClose} busy={busy} size="wide" labelledBy="import-dialog-title" title={preview ? `Import into ${scopeName}` : 'Import tasks'} description={description} icon={<Upload size={19} aria-hidden="true" />}>
@@ -85,6 +104,7 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
         <label className="field-label" htmlFor="import-paste">Your list</label>
         <textarea id="import-paste" rows={8} value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder={PASTE_PLACEHOLDER} autoFocus />
         <p className="field-note">Each line becomes a task. Indented lines become steps, “[x]” marks a task done, and a “# Heading” sets the category for the lines below it.</p>
+        {ai && <p className="field-note import-ai-hint"><Sparkles size={13} aria-hidden="true" />Pasting a message, email or course outline? <strong>Read with AI</strong> picks out the tasks and their deadlines.</p>}
       </div>}
 
       <details className="import-help">
@@ -96,7 +116,10 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
       {error && <p className="form-message is-error" role="alert">{error}</p>}
       <div className="dialog-actions">
         <button type="button" className="button button-ghost" onClick={onClose}>Cancel</button>
-        {source === 'paste' && <button type="button" className="button button-primary" disabled={!pasted.trim()} onClick={() => read(pasted, '')}>Preview tasks</button>}
+        {source === 'paste' && ai && <button type="button" className="button button-quiet" disabled={!pasted.trim() || aiBusy} onClick={readWithAi}>
+          <Sparkles size={15} aria-hidden="true" />{aiBusy ? 'Reading…' : 'Read with AI'}
+        </button>}
+        {source === 'paste' && <button type="button" className="button button-primary" disabled={!pasted.trim() || aiBusy} onClick={() => read(pasted, '')}>Preview tasks</button>}
       </div>
     </div> : <div className="dialog-form">
       <div className="import-toolbar">
