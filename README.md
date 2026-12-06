@@ -6,9 +6,12 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 
 - Email sign-up, sign-in, email confirmation, and password recovery
 - Personal tasks and optional shared workspaces with expiring, email-bound invites
+- Optional shared spaces with a description, colour, progress overview, task assignment (reminders go to the assignee), member filters, safe moving of tasks, ownership transfer, and member management
+- Edit a task's title, notes and steps from its details (click the title to open them)
+- Undo for deleting a task or clearing completed tasks; nothing is deleted on the server until the undo window closes
 - Task priorities, categories, notes, subtasks, and recurring schedules
 - Month and week calendar views, with drag-and-drop rescheduling
-- Search and filter tasks by status, title, or category
+- Search tasks by title, category, priority, notes or step names, and filter by status or category
 - Light and dark themes, responsive layout, and reduced-motion support
 - Browser-local task cache and queued task changes that sync when connectivity returns
 - Email and SMS task reminders, sent by the server at the chosen time even when Daylight is closed
@@ -82,7 +85,7 @@ npm.cmd run dev
 
 ## Email and SMS reminders
 
-When a task has a reminder, Daylight emails or texts the owner at the reminder time. The browser doesn't need to be open, and the user doesn't need to sign in to receive it.
+When a task has a reminder, Daylight emails or texts the person it's for at the reminder time: the assignee of a shared task, otherwise the person who added it. The browser doesn't need to be open, and the user doesn't need to sign in to receive it.
 
 ### How it works
 
@@ -91,7 +94,7 @@ When a task has a reminder, Daylight emails or texts the owner at the reminder t
 3. Every minute, `pg_cron` calls the `send-task-reminders` Edge Function. It claims due rows atomically (`FOR UPDATE SKIP LOCKED`), sends them, and records `sent`, `failed`, `cancelled`, or a retry.
 4. Retries: temporary failures (rate limits, provider outages, network errors) are retried after 1, 5 and 15 minutes, for 4 attempts in total. Permanent failures, such as an invalid number or missing configuration, fail at once. A timed-out request is only retried with Resend, whose idempotency key prevents duplicates. Over SMTP, only failures before the message was accepted (no connection, or a temporary 4xx reply) are retried.
 5. Late reminders: a reminder whose time has passed is still sent while the task's deadline is less than an hour in the past (for reminders with no deadline, while the reminder time is). After that it's cancelled as missed. For example, a "1 day before" reminder on a task due in two hours is sent straight away.
-6. Reminders go only to the task owner's own **confirmed** email address and **verified** phone number. Users verify a phone with a 6-digit code: up to 5 codes a day, 5 attempts per code, and a 10-minute expiry. No client can write a phone number, reminder row or delivery status directly.
+6. Reminders go only to the recipient's own **confirmed** email address and **verified** phone number, using the recipient's own notification settings, and only while they're still a member of the task's space. Users verify a phone with a 6-digit code: up to 5 codes a day, 5 attempts per code, and a 10-minute expiry. No client can write a phone number, reminder row or delivery status directly.
 
 "1 day before" uses the same local time on the previous day in the user's saved time zone, so daylight-saving changes are handled. Times in messages are shown in that time zone, which Daylight sets from the browser on first use and which can be changed in Notification settings.
 
@@ -157,6 +160,58 @@ End-to-end, once deployed:
 4. In Supabase, check `select status, sent_at, last_error from task_reminders order by created_at desc;`. In the app, open the task's details or **Reminders → Recent reminders** to see the delivery status.
 5. Reschedule, complete, or delete a task, or turn its reminder off. Its pending reminder shows as cancelled (or is removed, for deleted tasks), and nothing is sent.
 
+## Personal tasks and shared spaces
+
+**Personal** is the default list, and it's private to you. You never have to create or join a space.
+
+A **shared space** is an optional list for a group: a study group, your family, a project team. Everyone in it can see, add, edit and complete its tasks.
+
+- **Create:** in the sidebar, choose **New shared space**. Give it a name, and optionally what it's for and a colour.
+- **Invite:** in a space, choose **Invite**, enter the person's account email, and send them the link. Links work for that email only and expire after 7 days. Inviting the same email again renews the existing link instead of making a new one. People already in the space can't be invited.
+- **Overview:** the top of a space shows what it's for, progress (done out of total), what's overdue or due today, what's assigned to you, and who's in it. The counts are shortcuts to those filters.
+- **Assign:** in a task's details, pick a member under **Assigned to**, or assign while adding a task. The task's reminder goes to the assignee (by their own email, SMS and push settings) instead of the person who added it. Filter the list by **Assigned to me**, **Unassigned** or a member.
+- **Move:** **Move to** in a task's details moves it between Personal and your spaces, after a confirmation that says who will (or will no longer) see it. Only the person who added a task can move it. Moving clears the assignee.
+
+### Roles
+
+| Action | Owner | Member |
+| --- | --- | --- |
+| See, add, edit, complete and delete the space's tasks | ✓ | ✓ |
+| See the member list (with emails) | ✓ | ✓ |
+| Edit the name, description and colour | ✓ | — |
+| Invite people; see, copy or revoke pending invitations | ✓ | — |
+| Remove a member | ✓ | — |
+| Make another member the owner (you become a member) | ✓ | — |
+| Delete the space and its tasks (type its name to confirm) | ✓ | — |
+| Leave the space | — (transfer first) | ✓ |
+
+Every rule is enforced in the database (row-level security, security-definer functions and a trigger on `tasks`), not just in the app. Direct API calls get the same answer.
+
+### What happens when…
+
+| Event | Result |
+| --- | --- |
+| A member leaves or is removed | Their tasks stay in the space. Tasks assigned to them become unassigned. They get no more reminders for the space. Their open app switches to Personal and says why. |
+| The owner deletes the space | The space, its tasks and their reminders are deleted for everyone. |
+| A member deletes their account | Tasks they added to spaces stay, owned by the space owner. Their reminders are turned off unless someone else is assigned. Their personal tasks are deleted. |
+| An owner deletes their account | Each space they own passes to its longest-standing other member. A space with only them in it is deleted. |
+| Someone opens an invitation twice | Nothing happens the second time. |
+| An invitation is expired, revoked, used, or for another email | A specific explanation appears instead of a generic error. |
+
+### Database setup
+
+Run the latest [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. It's additive and safe to re-run:
+
+- **New columns:** `tasks.assigned_to`, `workspaces.description` and `workspaces.color`.
+- **New functions:** `create_space`, `update_workspace` and `transfer_workspace_ownership`, plus updated invitation, leave and remove functions.
+- **Trigger:** a guard trigger on `tasks`.
+- **Account deletion:** an account-deletion hook. It's a trigger on `auth.users` where the project allows one; otherwise it runs inside `delete_my_account()`.
+- **Realtime:** membership tables added to the publication.
+
+Until you run it, the app still loads. It hides assignment and creates spaces without a description or colour.
+
+The same update limits task notes to 4,000 characters and steps to 100, matching the app. Both limits apply only to new and edited rows, so existing data is never rejected.
+
 ## Optional push reminders
 
 Push reminders require browser permission and the Supabase server-side scheduler. They are separate from email and SMS reminders, are turned on per browser under **Reminders → Browser notifications on this device**, and may not work in every browser or network environment.
@@ -175,7 +230,7 @@ Never commit VAPID private keys or scheduler secrets. If a private key has been 
 
 ## Offline behavior
 
-Daylight caches a signed-in user's tasks in that browser and queues task changes locally when offline. Pending changes sync when the connection returns. The queue is browser-local: clearing site data or using another browser/device can remove or omit unsynced changes. Shared-workspace membership, account actions, invitations, and push configuration require a connection.
+Daylight caches a signed-in user's tasks in that browser and queues task changes locally when offline. Pending changes sync in order when the connection returns. If the server permanently rejects a queued change (for example, the task belongs to a space you were removed from), that change is discarded and reported, and the rest of the queue still syncs. Network failures, timeouts, rate limits and server errors keep the change queued for the next attempt. The queue is browser-local: clearing site data or using another browser/device can remove or omit unsynced changes. Shared-workspace membership, account actions, invitations, and push configuration require a connection.
 
 ## Development commands
 
@@ -193,7 +248,16 @@ npm run preview   # Preview the built app locally
 
 ```text
 src/App.jsx                    App root: theme, session and screen routing
-src/TaskWorkspace.jsx          Signed-in workspace: task data, sync, offline queue and actions
+src/TaskWorkspace.jsx          Signed-in workspace: task data, actions and layout
+src/hooks/useTaskSync.js       Online state and the offline change queue
+src/hooks/useUndoableDelete.js Deletes with an undo window
+src/hooks/useWorkspaces.js     Shared spaces: list, invites and management calls
+src/hooks/usePushReminders.js  Browser push subscription for this device
+src/components/SpaceDialogs.jsx  New space, invite and space settings dialogs
+src/components/SpaceOverview.jsx Space header: description, progress, counts, members
+src/hooks/useSpaceMembers.js   Members of the space being viewed
+src/lib/tasksApi.js            Task loading, with a fallback for an older schema
+src/components/Composer.jsx    The add-task form
 src/components/                Auth, sidebar, day arc, task rows, calendar, dialogs and menus
 src/lib/taskUtils.js           Date, grouping, cache and offline-queue helpers
 src/lib/reminders.js           Reminder options, schedule preview and labels
@@ -216,7 +280,7 @@ supabase/tests/                Database tests run in PGlite
 
 - Database access is protected by Supabase Row Level Security policies. Review the SQL policies before adapting the schema.
 - Browser code only uses the Supabase project URL, publishable key, and optional VAPID public key.
-- Email and SMS provider keys exist only as Edge Function secrets. Reminders are delivered only to the task owner's confirmed email and code-verified phone number; stored delivery errors have addresses and numbers removed.
+- Email and SMS provider keys exist only as Edge Function secrets. Reminders are delivered only to the recipient's (assignee's or creator's) confirmed email and code-verified phone number; stored delivery errors have addresses and numbers removed.
 - Task data is cached in the browser for offline use. Avoid using the app on a shared device if that local cache is a concern; sign out and clear site data when appropriate.
 - Account deletion removes the auth user and cascades related rows. Supabase infrastructure backups may retain deleted data until their configured retention period expires.
 - The Supabase project operator can access project data as an administrator.

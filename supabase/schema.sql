@@ -26,6 +26,8 @@ alter table public.tasks add column if not exists repeat_rule text not null defa
 alter table public.tasks add column if not exists series_id uuid;
 alter table public.tasks add column if not exists workspace_id uuid;
 alter table public.tasks add column if not exists reminder_sent_at timestamptz;
+-- Who a shared task is assigned to (a member of its space). Reminders go to them instead of the creator.
+alter table public.tasks add column if not exists assigned_to uuid references auth.users (id) on delete set null;
 alter table public.tasks drop constraint if exists tasks_priority_check;
 alter table public.tasks add constraint tasks_priority_check check (priority in ('low', 'normal', 'high'));
 alter table public.tasks drop constraint if exists tasks_category_check;
@@ -105,21 +107,45 @@ end;
 $$;
 create or replace function public.create_workspace_invite(target_workspace_id uuid, target_email text)
 returns uuid language plpgsql security definer set search_path = '' as $$
-declare new_invite_token uuid;
+declare
+  normalized text := lower(btrim(coalesce(target_email, '')));
+  existing uuid;
+  new_invite_token uuid;
 begin
   if not exists (select 1 from public.workspace_members where workspace_id = target_workspace_id and user_id = auth.uid() and role = 'owner') then raise exception 'Only the workspace owner can invite members'; end if;
-  if target_email is null or char_length(target_email) > 254 or position('@' in target_email) < 2 then raise exception 'Invalid email address'; end if;
-  insert into public.workspace_invites (workspace_id, invite_email, created_by) values (target_workspace_id, lower(btrim(target_email)), auth.uid()) returning invite_token into new_invite_token;
+  if char_length(normalized) > 254 or position('@' in normalized) < 2 then raise exception 'Invalid email address'; end if;
+  if exists (select 1 from public.workspace_members m join auth.users u on u.id = m.user_id
+              where m.workspace_id = target_workspace_id and lower(u.email) = normalized) then
+    raise exception 'That person is already a member of this space';
+  end if;
+  select id into existing from public.workspace_invites
+   where workspace_id = target_workspace_id and invite_email = normalized and accepted_at is null and expires_at > now()
+   order by created_at desc limit 1;
+  if existing is not null then
+    update public.workspace_invites set expires_at = now() + interval '7 days' where id = existing returning invite_token into new_invite_token;
+    return new_invite_token;
+  end if;
+  insert into public.workspace_invites (workspace_id, invite_email, created_by) values (target_workspace_id, normalized, auth.uid()) returning invite_token into new_invite_token;
   return new_invite_token;
 end;
 $$;
 create or replace function public.accept_workspace_invite(p_invite_token uuid)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare invite public.workspace_invites%rowtype;
+declare already_member boolean;
 begin
   if auth.uid() is null then raise exception 'Sign in before accepting an invitation'; end if;
   select * into invite from public.workspace_invites where workspace_invites.invite_token = p_invite_token for update;
-  if invite.id is null or invite.accepted_at is not null or invite.expires_at <= now() or invite.invite_email <> lower(coalesce(auth.jwt() ->> 'email', '')) then raise exception 'Invitation is invalid, expired, or addressed to another account'; end if;
+  if invite.id is null then raise exception 'This invitation link is invalid or was revoked. Ask the owner for a new one'; end if;
+  already_member := exists (select 1 from public.workspace_members where workspace_id = invite.workspace_id and user_id = auth.uid());
+  -- Opening the same link twice is harmless.
+  if already_member then
+    update public.workspace_invites set accepted_at = coalesce(accepted_at, now()) where id = invite.id;
+    return invite.workspace_id;
+  end if;
+  if invite.invite_email <> lower(coalesce(auth.jwt() ->> 'email', '')) then raise exception 'This invitation was sent to a different email address. Sign in with that address, or ask the owner to invite this one'; end if;
+  if invite.accepted_at is not null then raise exception 'This invitation has already been used. Ask the owner for a new one'; end if;
+  if invite.expires_at <= now() then raise exception 'This invitation has expired. Ask the owner for a new one'; end if;
   insert into public.workspace_members (workspace_id, user_id, role) values (invite.workspace_id, auth.uid(), 'member') on conflict do nothing;
   update public.workspace_invites set accepted_at = now() where id = invite.id;
   return invite.workspace_id;
@@ -183,14 +209,16 @@ language sql security definer set search_path = '' as $$
   with due as (
     select tasks.id from public.tasks
     where tasks.completed = false and tasks.due_at <= now() and tasks.reminder_sent_at is null
-      and exists (select 1 from public.push_subscriptions where push_subscriptions.user_id = tasks.user_id)
+      and exists (select 1 from public.push_subscriptions where push_subscriptions.user_id = coalesce(tasks.assigned_to, tasks.user_id))
+      and (tasks.workspace_id is null or exists (
+        select 1 from public.workspace_members m where m.workspace_id = tasks.workspace_id and m.user_id = coalesce(tasks.assigned_to, tasks.user_id)))
     order by tasks.due_at
     limit 200
     for update skip locked
   )
   update public.tasks as tasks set reminder_sent_at = now()
   from due where tasks.id = due.id
-  returning tasks.id, tasks.user_id, tasks.title, tasks.due_at;
+  returning tasks.id, coalesce(tasks.assigned_to, tasks.user_id), tasks.title, tasks.due_at;
 $$;
 revoke all on function public.claim_due_tasks() from public, anon, authenticated;
 grant execute on function public.claim_due_tasks() to service_role;
@@ -319,6 +347,7 @@ returns void language plpgsql security definer set search_path = '' as $$
 declare
   t public.tasks%rowtype;
   s public.notification_settings%rowtype;
+  v_recipient uuid;
   tz text := 'UTC';
   target timestamptz;
   preferred text;
@@ -328,10 +357,15 @@ declare
 begin
   select * into t from public.tasks where id = p_task_id;
   if not found then return; end if;
-  select * into s from public.notification_settings where user_id = t.user_id;
+  -- An assigned task reminds its assignee; otherwise the person who created it.
+  v_recipient := coalesce(t.assigned_to, t.user_id);
+  select * into s from public.notification_settings where user_id = v_recipient;
   if found then tz := s.timezone; end if;
 
   if t.completed then reason := 'Task completed';
+  elsif t.workspace_id is not null and not exists (
+    select 1 from public.workspace_members m where m.workspace_id = t.workspace_id and m.user_id = v_recipient
+  ) then reason := 'No longer a member of this space';
   elsif t.reminder_mode = 'none' then reason := 'Reminder turned off';
   elsif t.reminder_mode = 'custom' then target := t.reminder_at;
   elsif t.due_at is null then reason := 'Task has no due date';
@@ -357,12 +391,12 @@ begin
   update public.task_reminders as r
      set status = 'cancelled', last_error = coalesce(reason, 'Rescheduled'), locked_at = null, updated_at = now()
    where r.task_id = t.id and r.status = 'pending'
-     and (target is null or r.scheduled_at <> target or not (r.channel = any (wanted)));
+     and (target is null or r.user_id <> v_recipient or r.scheduled_at <> target or not (r.channel = any (wanted)));
 
   if target is not null then
     foreach ch in array wanted loop
       insert into public.task_reminders (task_id, user_id, channel, scheduled_at, next_attempt_at, timezone)
-      values (t.id, t.user_id, ch, target, target, tz)
+      values (t.id, v_recipient, ch, target, target, tz)
       on conflict (task_id, channel, scheduled_at) where status <> 'cancelled' do nothing;
     end loop;
   end if;
@@ -383,6 +417,7 @@ create trigger sync_reminders_after_insert after insert on public.tasks for each
 drop trigger if exists sync_reminders_after_update on public.tasks;
 create trigger sync_reminders_after_update after update on public.tasks for each row
   when (old.due_at is distinct from new.due_at or old.completed is distinct from new.completed
+    or old.workspace_id is distinct from new.workspace_id or old.assigned_to is distinct from new.assigned_to or old.user_id is distinct from new.user_id
     or old.reminder_mode is distinct from new.reminder_mode or old.reminder_offset_minutes is distinct from new.reminder_offset_minutes
     or old.reminder_at is distinct from new.reminder_at or old.reminder_channel is distinct from new.reminder_channel)
   execute function public.tasks_sync_reminders();
@@ -396,7 +431,7 @@ begin
     is not distinct from (new.email_enabled, new.sms_enabled, new.default_channel, new.timezone) then
     return null;
   end if;
-  for open_task in select id from public.tasks where user_id = new.user_id and completed = false and reminder_mode <> 'none' loop
+  for open_task in select id from public.tasks where coalesce(assigned_to, user_id) = new.user_id and completed = false and reminder_mode <> 'none' loop
     perform public.sync_task_reminders(open_task);
   end loop;
   return null;
@@ -487,6 +522,289 @@ grant select, update on public.task_reminders to service_role;
 grant select on public.tasks, public.push_subscriptions to service_role;
 grant delete on public.push_subscriptions to service_role;
 
+-- ---------------------------------------------------------------------------
+-- Task field limits
+--
+-- The app caps notes at 4000 characters and steps at 100. Enforce that in the database too.
+-- NOT VALID: checked for new and edited rows only, so existing rows are never rejected.
+-- ---------------------------------------------------------------------------
+do $$ begin
+  alter table public.tasks add constraint tasks_notes_length_check check (char_length(notes) <= 4000) not valid;
+exception when duplicate_object then null;
+end; $$;
+do $$ begin
+  alter table public.tasks add constraint tasks_subtasks_length_check
+    check (case when jsonb_typeof(subtasks) = 'array' then jsonb_array_length(subtasks) <= 100 else true end) not valid;
+exception when duplicate_object then null;
+end; $$;
+
+-- ---------------------------------------------------------------------------
+-- Shared space management
+--
+-- Members can list who is in a space. Only the owner can rename or delete a space, remove a
+-- member, or list and revoke pending invitations. Members (not the owner) can leave.
+-- When someone leaves or is removed, their tasks stay in the space for the others, and
+-- sync_task_reminders stops sending them reminders for those tasks.
+-- ---------------------------------------------------------------------------
+create or replace function public.is_workspace_owner(target_workspace uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.workspace_members
+                  where workspace_id = target_workspace and user_id = (select auth.uid()) and role = 'owner');
+$$;
+revoke all on function public.is_workspace_owner(uuid) from public, anon;
+grant execute on function public.is_workspace_owner(uuid) to authenticated;
+
+create or replace function public.list_workspace_members(p_workspace_id uuid)
+returns table (user_id uuid, email text, role text, joined_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select m.user_id, u.email::text, m.role, m.created_at
+    from public.workspace_members m
+    join auth.users u on u.id = m.user_id
+   where m.workspace_id = p_workspace_id and public.is_workspace_member(p_workspace_id)
+   order by (m.role = 'owner') desc, m.created_at;
+$$;
+
+create or replace function public.list_workspace_invites(p_workspace_id uuid)
+returns table (id uuid, invite_email text, invite_token uuid, expires_at timestamptz, created_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select i.id, i.invite_email, i.invite_token, i.expires_at, i.created_at
+    from public.workspace_invites i
+   where i.workspace_id = p_workspace_id and i.accepted_at is null and i.expires_at > now()
+     and public.is_workspace_owner(p_workspace_id)
+   order by i.created_at desc;
+$$;
+
+create or replace function public.revoke_workspace_invite(p_invite_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare target_workspace uuid;
+begin
+  select workspace_id into target_workspace from public.workspace_invites where id = p_invite_id;
+  if target_workspace is null or not public.is_workspace_owner(target_workspace) then
+    raise exception 'Only the owner of this space can revoke its invitations';
+  end if;
+  delete from public.workspace_invites where id = p_invite_id and accepted_at is null;
+end;
+$$;
+
+create or replace function public.rename_workspace(p_workspace_id uuid, p_name text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_workspace_owner(p_workspace_id) then raise exception 'Only the owner of this space can rename it'; end if;
+  if p_name is null or char_length(btrim(p_name)) not between 1 and 80 then raise exception 'Invalid workspace name'; end if;
+  update public.workspaces set name = btrim(p_name) where id = p_workspace_id;
+end;
+$$;
+
+-- Deletes the space, its tasks (and their reminders), memberships and invitations.
+create or replace function public.delete_workspace(p_workspace_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_workspace_owner(p_workspace_id) then raise exception 'Only the owner of this space can delete it'; end if;
+  delete from public.workspaces where id = p_workspace_id;
+end;
+$$;
+
+create or replace function public.remove_workspace_member(p_workspace_id uuid, p_user_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_workspace_owner(p_workspace_id) then raise exception 'Only the owner of this space can remove members'; end if;
+  if p_user_id = (select auth.uid()) then raise exception 'The owner cannot remove themselves. Delete the space or transfer it instead'; end if;
+  delete from public.workspace_members where workspace_id = p_workspace_id and user_id = p_user_id and role = 'member';
+  if not found then raise exception 'That person is not a member of this space'; end if;
+  update public.tasks set assigned_to = null where workspace_id = p_workspace_id and assigned_to = p_user_id;
+  perform public.sync_task_reminders(t.id) from public.tasks t where t.workspace_id = p_workspace_id and t.user_id = p_user_id;
+end;
+$$;
+
+create or replace function public.leave_workspace(p_workspace_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in first'; end if;
+  if public.is_workspace_owner(p_workspace_id) then raise exception 'The owner cannot leave a space. Transfer it to another member or delete it'; end if;
+  delete from public.workspace_members where workspace_id = p_workspace_id and user_id = (select auth.uid());
+  if not found then raise exception 'You are not a member of this space'; end if;
+  update public.tasks set assigned_to = null where workspace_id = p_workspace_id and assigned_to = (select auth.uid());
+  perform public.sync_task_reminders(t.id) from public.tasks t where t.workspace_id = p_workspace_id and t.user_id = (select auth.uid());
+end;
+$$;
+
+revoke all on function public.list_workspace_members(uuid), public.list_workspace_invites(uuid), public.revoke_workspace_invite(uuid),
+  public.rename_workspace(uuid, text), public.delete_workspace(uuid), public.remove_workspace_member(uuid, uuid), public.leave_workspace(uuid)
+  from public, anon;
+grant execute on function public.list_workspace_members(uuid), public.list_workspace_invites(uuid), public.revoke_workspace_invite(uuid),
+  public.rename_workspace(uuid, text), public.delete_workspace(uuid), public.remove_workspace_member(uuid, uuid), public.leave_workspace(uuid)
+  to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Shared spaces: details, assignment, moving tasks, ownership, invitations, account deletion
+-- ---------------------------------------------------------------------------
+
+-- Optional description and accent colour. Existing spaces get '' and 'pine'.
+alter table public.workspaces add column if not exists description text not null default '';
+alter table public.workspaces add column if not exists color text not null default 'pine';
+do $$ begin
+  alter table public.workspaces add constraint workspaces_description_check check (char_length(description) <= 280) not valid;
+exception when duplicate_object then null;
+end; $$;
+do $$ begin
+  alter table public.workspaces add constraint workspaces_color_check check (color in ('pine', 'marigold', 'brick', 'sky', 'plum', 'slate')) not valid;
+exception when duplicate_object then null;
+end; $$;
+
+create index if not exists tasks_workspace_idx on public.tasks (workspace_id) where workspace_id is not null;
+create index if not exists tasks_assigned_to_idx on public.tasks (assigned_to) where assigned_to is not null;
+grant update (assigned_to) on public.tasks to authenticated;
+
+-- Moving a task between Personal and spaces, and assigning it, are checked here so that direct
+-- API calls get the same rules as the app:
+--   * only the person who created a task can move it (others in a space can still edit it);
+--   * moving clears the assignee unless the same update assigns someone in the new space;
+--   * a task can only be assigned to a member of its space (never a personal task).
+create or replace function public.tasks_guard_space_fields()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_op = 'UPDATE' and new.workspace_id is distinct from old.workspace_id then
+    if (select auth.uid()) is not null and (select auth.uid()) <> old.user_id then
+      raise exception 'Only the person who created this task can move it' using errcode = '42501';
+    end if;
+    if new.assigned_to is not distinct from old.assigned_to then new.assigned_to := null; end if;
+  end if;
+  if new.assigned_to is not null and (new.workspace_id is null or not exists (
+    select 1 from public.workspace_members m where m.workspace_id = new.workspace_id and m.user_id = new.assigned_to
+  )) then
+    raise exception 'A task can only be assigned to a member of its space' using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.tasks_guard_space_fields() from public, anon, authenticated;
+drop trigger if exists tasks_guard_space_fields on public.tasks;
+create trigger tasks_guard_space_fields before insert or update of workspace_id, assigned_to on public.tasks
+  for each row execute function public.tasks_guard_space_fields();
+
+create or replace function public.create_space(p_name text, p_description text default '', p_color text default 'pine')
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare new_workspace_id uuid;
+begin
+  if auth.uid() is null then raise exception 'Sign in first'; end if;
+  if p_name is null or char_length(btrim(p_name)) not between 1 and 80 then raise exception 'Invalid workspace name'; end if;
+  if char_length(coalesce(p_description, '')) > 280 then raise exception 'Invalid space description'; end if;
+  if coalesce(p_color, 'pine') not in ('pine', 'marigold', 'brick', 'sky', 'plum', 'slate') then raise exception 'Invalid space colour'; end if;
+  insert into public.workspaces (name, owner_id, description, color)
+  values (btrim(p_name), auth.uid(), btrim(coalesce(p_description, '')), coalesce(p_color, 'pine')) returning id into new_workspace_id;
+  insert into public.workspace_members (workspace_id, user_id, role) values (new_workspace_id, auth.uid(), 'owner');
+  return new_workspace_id;
+end;
+$$;
+
+create or replace function public.update_workspace(p_workspace_id uuid, p_name text, p_description text, p_color text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_workspace_owner(p_workspace_id) then raise exception 'Only the owner of this space can change its details'; end if;
+  if p_name is null or char_length(btrim(p_name)) not between 1 and 80 then raise exception 'Invalid workspace name'; end if;
+  if char_length(coalesce(p_description, '')) > 280 then raise exception 'Invalid space description'; end if;
+  if coalesce(p_color, 'pine') not in ('pine', 'marigold', 'brick', 'sky', 'plum', 'slate') then raise exception 'Invalid space colour'; end if;
+  update public.workspaces set name = btrim(p_name), description = btrim(coalesce(p_description, '')), color = coalesce(p_color, 'pine')
+   where id = p_workspace_id;
+end;
+$$;
+
+create or replace function public.transfer_workspace_ownership(p_workspace_id uuid, p_new_owner uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.is_workspace_owner(p_workspace_id) then raise exception 'Only the owner of this space can transfer it'; end if;
+  if p_new_owner = (select auth.uid()) then raise exception 'You already own this space'; end if;
+  if not exists (select 1 from public.workspace_members where workspace_id = p_workspace_id and user_id = p_new_owner) then
+    raise exception 'That person is not a member of this space';
+  end if;
+  update public.workspace_members set role = 'member' where workspace_id = p_workspace_id and user_id = (select auth.uid());
+  update public.workspace_members set role = 'owner' where workspace_id = p_workspace_id and user_id = p_new_owner;
+  update public.workspaces set owner_id = p_new_owner where id = p_workspace_id;
+end;
+$$;
+
+-- Leaving or being removed also clears that person's assignments in the space.
+
+
+-- Invitations: one live invitation per email and space (inviting again renews it and returns the
+-- same link), no invitations for people already in the space, and clear reasons when a link fails.
+
+
+-- Account deletion keeps other people's shared work:
+--   * a space the person owns passes to its longest-standing other member, or is deleted if they were alone in it;
+--   * tasks they added to spaces stay there, owned by the space's owner. If nobody else is assigned to such a
+--     task, its reminder is turned off, so the new owner isn't emailed about someone else's task.
+-- Personal tasks are still deleted with the account.
+create or replace function public.preserve_shared_work(p_user_id uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  owned uuid;
+  heir uuid;
+begin
+  for owned in select id from public.workspaces where owner_id = p_user_id loop
+    select m.user_id into heir from public.workspace_members m
+     where m.workspace_id = owned and m.user_id <> p_user_id order by m.created_at, m.user_id limit 1;
+    if heir is null then
+      delete from public.workspaces where id = owned;
+    else
+      update public.workspace_members set role = 'owner' where workspace_id = owned and user_id = heir;
+      update public.workspace_members set role = 'member' where workspace_id = owned and user_id = p_user_id;
+      update public.workspaces set owner_id = heir where id = owned;
+    end if;
+  end loop;
+  update public.tasks t
+     set user_id = w.owner_id,
+         reminder_mode = case when t.assigned_to is null or t.assigned_to = p_user_id then 'none' else t.reminder_mode end
+    from public.workspaces w
+   where t.workspace_id = w.id and t.user_id = p_user_id and w.owner_id <> p_user_id;
+end;
+$$;
+revoke all on function public.preserve_shared_work(uuid) from public, anon, authenticated;
+
+create or replace function public.preserve_shared_work_on_user_delete()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.preserve_shared_work(old.id);
+  return old;
+end;
+$$;
+revoke all on function public.preserve_shared_work_on_user_delete() from public, anon, authenticated;
+-- Also covers accounts deleted from the Supabase dashboard. If this project can't add triggers to
+-- auth.users, in-app account deletion still preserves shared work through delete_my_account().
+do $$ begin
+  drop trigger if exists preserve_shared_work on auth.users;
+  create trigger preserve_shared_work before delete on auth.users for each row execute function public.preserve_shared_work_on_user_delete();
+exception when insufficient_privilege then
+  raise notice 'Could not add the account-deletion trigger to auth.users; delete_my_account() still preserves shared work.';
+end; $$;
+
+create or replace function public.delete_my_account()
+returns void language plpgsql security definer set search_path = '' as $$
+declare me uuid := (select auth.uid());
+begin
+  if me is null then raise exception 'Sign in first'; end if;
+  perform public.preserve_shared_work(me);
+  delete from auth.users where id = me;
+end;
+$$;
+revoke all on function public.delete_my_account() from public, anon, authenticated;
+grant execute on function public.delete_my_account() to authenticated;
+
+revoke all on function public.create_space(text, text, text), public.update_workspace(uuid, text, text, text), public.transfer_workspace_ownership(uuid, uuid)
+  from public, anon;
+grant execute on function public.create_space(text, text, text), public.update_workspace(uuid, text, text, text), public.transfer_workspace_ownership(uuid, uuid)
+  to authenticated;
+
+-- Membership changes reach open apps live (a removed member's app notices straight away).
+do $$ begin
+  alter publication supabase_realtime add table public.workspace_members;
+exception when duplicate_object or undefined_object then null;
+end; $$;
+do $$ begin
+  alter publication supabase_realtime add table public.workspaces;
+exception when duplicate_object or undefined_object then null;
+end; $$;
+
 -- Keep already-open clients up to date when the Supabase Realtime extension is enabled.
 do $$
 begin
@@ -501,15 +819,3 @@ exception when duplicate_object then null;
 end;
 $$;
 
--- Let an authenticated user permanently remove their own account and cascaded tasks.
-create or replace function public.delete_my_account()
-returns void
-language sql
-security definer
-set search_path = ''
-as $$
-  delete from auth.users where id = (select auth.uid());
-$$;
-
-revoke all on function public.delete_my_account() from public, anon, authenticated;
-grant execute on function public.delete_my_account() to authenticated;

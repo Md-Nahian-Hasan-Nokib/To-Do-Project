@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Tag, Trash2, X } from 'lucide-react';
-import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey, toLocalDateTime } from '../lib/taskUtils';
+import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey, personLabel, toLocalDateTime } from '../lib/taskUtils';
 import { STATUS_LABELS, reminderChoice, reminderColumns, reminderSummary } from '../lib/reminders';
 import ReminderFields from './ReminderFields';
 
@@ -67,12 +67,47 @@ function TaskReminder({ task, reminders }) {
   </div>;
 }
 
-function TaskDetails({ task, details, organization, reminders }) {
+function SpaceFields({ task, space }) {
+  const inSpace = Boolean(task.workspace_id);
+  const canMove = !task.user_id || task.user_id === space.userId;
+  const targets = [
+    ...(inSpace ? [{ id: 'personal', name: 'Personal (only you)' }] : []),
+    ...space.spaces.filter((item) => item.id !== task.workspace_id).map((item) => ({ id: item.id, name: item.name })),
+  ];
+  const assigneeKnown = !task.assigned_to || space.members.some((member) => member.user_id === task.assigned_to);
+  return <>
+    {inSpace && space.canAssign && <label className="field">
+      <span className="field-label">Assigned to</span>
+      <select aria-label={`Assignee for ${task.title}`} value={task.assigned_to || ''} onChange={(event) => space.onAssign(task, event.target.value || null)}>
+        <option value="">Unassigned</option>
+        {space.members.map((member) => <option key={member.user_id} value={member.user_id}>{member.user_id === space.userId ? `Me (${member.email})` : member.email}</option>)}
+        {!assigneeKnown && <option value={task.assigned_to}>Former member</option>}
+      </select>
+    </label>}
+    {targets.length > 0 && (canMove
+      ? <label className="field">
+        <span className="field-label">Move to</span>
+        <select aria-label={`Move ${task.title}`} value="" onChange={(event) => { if (event.target.value) space.onRequestMove(task, event.target.value); }}>
+          <option value="">Choose a list…</option>
+          {targets.map((target) => <option key={target.id} value={target.id}>{target.name}</option>)}
+        </select>
+      </label>
+      : <p className="field-note">Only {personLabel(space.people.get(task.user_id), space.userId)} (who added this task) can move it.</p>)}
+  </>;
+}
+
+function TaskDetails({ task, details, organization, reminders, space }) {
   const doneSteps = details.subtasks.filter((item) => item.completed).length;
   const categoryValue = organization.categoryDraft ?? task.category ?? '';
   return <div className="task-details" id={`details-${task.id}`}>
     <div className="task-details-grid">
       <div className="task-details-main">
+        <label className="field">
+          <span className="field-label">Title {details.title.length > 140 && <span className="field-label-count">{details.title.length}/160</span>}</span>
+          <input aria-label={`Title for ${task.title}`} maxLength={160} value={details.title} onChange={(event) => details.setTitle(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); details.onSave(task); } }} aria-invalid={!details.title.trim() || undefined} />
+          {!details.title.trim() && <span className="field-error" role="alert">A task needs a title.</span>}
+        </label>
         <label className="field">
           <span className="field-label">Notes</span>
           <textarea aria-label={`Notes for ${task.title}`} maxLength={4000} value={details.notes} onChange={(event) => details.setNotes(event.target.value)} placeholder="Context, links or instructions" rows={3} />
@@ -106,16 +141,18 @@ function TaskDetails({ task, details, organization, reminders }) {
           <span className="field-label">Category</span>
           <input aria-label={`Category for ${task.title}`} list="task-category-options" maxLength={32} value={categoryValue} placeholder="None" onChange={(event) => organization.onCategoryDraft(event.target.value)} onBlur={(event) => organization.onCategoryBlur(task, event.target.value)} />
         </label>
+        {space && <SpaceFields task={task} space={space} />}
         {reminders && !task.completed && <TaskReminder key={`${task.reminder_mode}-${task.reminder_offset_minutes}-${task.reminder_at}-${task.reminder_channel}`} task={task} reminders={reminders} />}
         <dl className="task-facts">
           {task.repeat_rule && task.repeat_rule !== 'none' && <><dt>Repeats</dt><dd>{REPEAT_LABEL[task.repeat_rule] || task.repeat_rule}</dd></>}
+          {task.workspace_id && task.user_id && space && <><dt>Added by</dt><dd>{personLabel(space.people.get(task.user_id), space.userId)}</dd></>}
           {task.created_at && <><dt>Added</dt><dd>{new Date(task.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</dd></>}
         </dl>
       </aside>
     </div>
     <div className="task-details-actions">
       <button type="button" className="button button-ghost button-sm" onClick={details.onClose}>Close</button>
-      <button type="button" className="button button-primary button-sm" onClick={() => details.onSave(task)} disabled={details.saving}>{details.saving ? 'Saving…' : 'Save notes and steps'}</button>
+      <button type="button" className="button button-primary button-sm" onClick={() => details.onSave(task)} disabled={details.saving || !details.title.trim()}>{details.saving ? 'Saving…' : 'Save changes'}</button>
     </div>
   </div>;
 }
@@ -128,21 +165,25 @@ function ReminderMeta({ task, latest }) {
   return <span className="meta"><Bell size={12} aria-hidden="true" /><span className="visually-hidden">Reminder </span>{summary}</span>;
 }
 
-export default function TaskRow({ task, now, onToggle, onDelete, due, details, organization, reminders, style }) {
+export default function TaskRow({ task, now, onToggle, onDelete, due, details, organization, reminders, space, style }) {
   const open = details.openId === task.id;
   const steps = Array.isArray(task.subtasks) ? task.subtasks : [];
   const doneSteps = steps.filter((item) => item.completed).length;
   const priority = task.priority || 'normal';
   const latestReminder = reminders?.byTask.get(task.id)?.find((item) => item.status !== 'cancelled');
   const hasReminder = (task.reminder_mode && task.reminder_mode !== 'none' && !task.completed) || latestReminder;
-  const hasMeta = priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes || hasReminder;
+  const assignee = task.assigned_to && space ? space.people.get(task.assigned_to) : null;
+  const hasMeta = Boolean(task.assigned_to && space) || priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes || hasReminder;
 
   return <article className={`task-row ${task.completed ? 'is-complete' : ''} ${open ? 'is-open' : ''} priority-${priority}`} style={style} id={`task-${task.id}`}>
     <div className="task-line">
       <TaskCheck task={task} onToggle={onToggle} />
       <div className="task-main">
-        <span className="task-title">{task.title}</span>
+        <button type="button" className="task-title" onClick={() => (open ? details.onClose() : details.onOpen(task))} aria-expanded={open} title={open ? 'Close details' : 'Open details to edit'}>{task.title}</button>
         {hasMeta && <div className="task-meta">
+          {task.assigned_to && space && <span className={`meta meta-assignee ${task.assigned_to === space.userId ? 'is-me' : ''}`} title={assignee ? `Assigned to ${assignee.email}` : 'Assigned to a former member'}>
+            <span className="mini-avatar" aria-hidden="true">{(assignee?.email || '?').slice(0, 1).toUpperCase()}</span><span className="visually-hidden">Assigned to </span>{personLabel(assignee, space.userId)}
+          </span>}
           {priority === 'high' && <span className="meta meta-high"><Flag size={12} aria-hidden="true" />High</span>}
           {priority === 'low' && <span className="meta meta-low">Low priority</span>}
           {task.category && <span className="meta"><Tag size={12} aria-hidden="true" />{task.category}</span>}
@@ -158,7 +199,7 @@ export default function TaskRow({ task, now, onToggle, onDelete, due, details, o
         <button type="button" className="icon-button task-delete" onClick={() => onDelete(task)} aria-label={`Delete ${task.title}`} title="Delete task"><Trash2 size={16} aria-hidden="true" /></button>
       </div>
     </div>
-    {open && <TaskDetails task={task} details={details} organization={organization} reminders={reminders} />}
+    {open && <TaskDetails task={task} details={details} organization={organization} reminders={reminders} space={space} />}
   </article>;
 }
 

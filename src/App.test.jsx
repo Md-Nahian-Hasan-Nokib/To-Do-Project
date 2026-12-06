@@ -42,20 +42,20 @@ const DEFAULT_TEST_SETTINGS = { user_id: 'user-1', email_enabled: true, sms_enab
 /** A chainable query whose awaited result is `result`, like a Supabase query builder. */
 function makeQuery(result) {
   const query = {};
-  ['select', 'order', 'insert', 'update', 'delete', 'eq', 'is', 'limit'].forEach((method) => { query[method] = vi.fn(() => query); });
+  ['select', 'order', 'insert', 'update', 'delete', 'eq', 'is', 'in', 'limit'].forEach((method) => { query[method] = vi.fn(() => query); });
   query.single = vi.fn().mockResolvedValue({ data: { id: 'new-task', title: 'New task', completed: false, created_at: '2026-11-25T00:00:00Z' }, error: null });
   query.maybeSingle = vi.fn().mockResolvedValue(result);
   query.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject);
   return query;
 }
 
-function configureWorkspace(tasks, { settings = DEFAULT_TEST_SETTINGS, reminders = [] } = {}) {
+function configureWorkspace(tasks, { settings = DEFAULT_TEST_SETTINGS, reminders = [], spaces = [] } = {}) {
   const query = makeQuery({ data: tasks, error: null });
   const queries = {
     tasks: query,
     notification_settings: makeQuery({ data: settings, error: null }),
     task_reminders: makeQuery({ data: reminders, error: null }),
-    workspace_members: makeQuery({ data: [], error: null }),
+    workspace_members: makeQuery({ data: spaces, error: null }),
   };
   mocks.from.mockImplementation((table) => queries[table] || makeQuery({ data: [], error: null }));
   mocks.rpc.mockImplementation((name) => Promise.resolve(name === 'save_my_notification_settings' ? { data: settings || DEFAULT_TEST_SETTINGS, error: null } : { data: null, error: null }));
@@ -176,7 +176,7 @@ describe('Daylight account access', () => {
 
   it('creates a shared space from a dialog instead of a browser prompt', async () => {
     configureWorkspace([]);
-    mocks.rpc.mockImplementation((name) => Promise.resolve(name === 'create_workspace' ? { data: 'space-1', error: null } : { data: DEFAULT_TEST_SETTINGS, error: null }));
+    mocks.rpc.mockImplementation((name) => Promise.resolve(name === 'create_space' ? { data: 'space-1', error: null } : { data: DEFAULT_TEST_SETTINGS, error: null }));
     const prompt = vi.spyOn(window, 'prompt');
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'New shared space' }));
@@ -184,7 +184,7 @@ describe('Daylight account access', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create space' }));
 
     expect(await screen.findByText(/Created “Thesis group”/)).toBeInTheDocument();
-    expect(mocks.rpc).toHaveBeenCalledWith('create_workspace', { workspace_name: 'Thesis group' });
+    expect(mocks.rpc).toHaveBeenCalledWith('create_space', { p_name: 'Thesis group', p_description: '', p_color: 'pine' });
     expect(prompt).not.toHaveBeenCalled();
     prompt.mockRestore();
   });
@@ -389,5 +389,379 @@ describe('Daylight account access', () => {
 
     expect(await screen.findByRole('textbox', { name: 'Notes for Submit lab report' })).toHaveValue('Bring the printed copy');
     expect(window.location.search).toBe('');
+  });
+
+  it('deletes a task only after the undo window, and Undo brings it back untouched', async () => {
+    const query = configureWorkspace([
+      { id: 'task-1', title: 'Water plants', completed: false, created_at: '2026-11-25T00:00:00Z' },
+      { id: 'task-2', title: 'Pay rent', completed: false, created_at: '2026-11-24T00:00:00Z' },
+    ]);
+    render(<App />);
+    await screen.findByText('Water plants');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete Water plants' }));
+      expect(screen.queryByText('Water plants')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(await screen.findByText('Water plants')).toBeInTheDocument();
+      expect(screen.getByText('Task restored.')).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Delete Pay rent' }));
+      expect(query.delete).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(query.delete).toHaveBeenCalledTimes(1);
+      expect(query.in).toHaveBeenCalledWith('id', ['task-2']);
+      expect(screen.getByText('Water plants')).toBeInTheDocument();
+      expect(screen.queryByText('Pay rent')).not.toBeInTheDocument();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('clears only this scope’s completed tasks, by id, with undo', async () => {
+    const query = configureWorkspace([
+      { id: 'done-1', title: 'Old errand', completed: true, created_at: '2026-11-25T00:00:00Z' },
+      { id: 'done-2', title: 'Shared chore', completed: true, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1' },
+      { id: 'open-1', title: 'Still open', completed: false, created_at: '2026-11-25T00:00:00Z' },
+    ]);
+    render(<App />);
+    await screen.findByText('Old errand');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear completed' }));
+      expect(await screen.findByText('Cleared 1 completed task.')).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(query.in).toHaveBeenCalledWith('id', ['done-1']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('renames a task from its details', async () => {
+    const query = configureWorkspace([{ id: 'task-1', title: 'Write brief', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Write brief' }));
+    const title = screen.getByRole('textbox', { name: 'Title for Write brief' });
+    fireEvent.change(title, { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+    fireEvent.change(title, { target: { value: 'Write project brief' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    expect(await screen.findByText('Changes saved.')).toBeInTheDocument();
+    expect(query.update).toHaveBeenCalledWith(expect.objectContaining({ title: 'Write project brief', notes: '', subtasks: [] }));
+    expect(screen.getByRole('button', { name: 'Write project brief' })).toBeInTheDocument();
+  });
+
+  it('finds tasks by words in their notes and steps', async () => {
+    configureWorkspace([
+      { id: 'task-1', title: 'Trip prep', completed: false, created_at: '2026-11-25T00:00:00Z', notes: 'Renew passport first', subtasks: [] },
+      { id: 'task-2', title: 'Groceries', completed: false, created_at: '2026-11-25T00:00:00Z', subtasks: [{ id: 's1', title: 'Buy oat milk', completed: false }] },
+    ]);
+    render(<App />);
+    await screen.findByText('Trip prep');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'passport' } });
+    expect(screen.getByText('Trip prep')).toBeInTheDocument();
+    expect(screen.queryByText('Groceries')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'oat milk' } });
+    expect(screen.getByText('Groceries')).toBeInTheDocument();
+    expect(screen.queryByText('Trip prep')).not.toBeInTheDocument();
+  });
+
+  it('drops an offline change the server rejects so later changes still sync', async () => {
+    window.localStorage.setItem('daylight-task-queue:user-1', JSON.stringify([
+      { type: 'update', id: 'gone-task', changes: { completed: true }, queued_at: '2026-11-25T00:00:00Z' },
+      { type: 'update', id: 'task-1', changes: { title: 'Renamed offline' }, queued_at: '2026-11-25T00:01:00Z' },
+    ]));
+    const query = configureWorkspace([{ id: 'task-1', title: 'Original', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    const eq = query.eq.getMockImplementation();
+    query.eq.mockImplementation((column, value) => (value === 'gone-task' ? Promise.resolve({ error: { code: '42501', message: 'permission denied for table tasks' }, status: 403 }) : eq(column, value)));
+    render(<App />);
+
+    expect(await screen.findByText(/1 offline change was rejected by the server and discarded \(42501: permission denied/)).toBeInTheDocument();
+    expect(query.update).toHaveBeenCalledWith({ title: 'Renamed offline' });
+    await waitFor(() => expect(query.select.mock.calls.length).toBeGreaterThanOrEqual(2)); // the list was refreshed after syncing
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+    expect(screen.getByText(/rejected by the server and discarded/)).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem('daylight-task-queue:user-1'))).toEqual([]);
+  });
+
+  it('keeps the cached list on screen when a refresh fails offline', async () => {
+    window.localStorage.setItem('daylight-task-cache:user-1', JSON.stringify([{ id: 'task-1', title: 'Cached task', completed: false, created_at: '2026-11-25T00:00:00Z' }]));
+    const query = configureWorkspace([]);
+    query.order.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'TypeError: Failed to fetch' } }));
+    render(<App />);
+    expect(await screen.findByText('Cached task')).toBeInTheDocument();
+    fireEvent.focus(window);
+    await waitFor(() => expect(query.order.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByText('Cached task')).toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem('daylight-task-cache:user-1'))).toHaveLength(1);
+  });
+
+  it('keeps offline changes queued, in order, while the network is down', async () => {
+    window.localStorage.setItem('daylight-task-queue:user-1', JSON.stringify([
+      { type: 'update', id: 'task-1', changes: { completed: true }, queued_at: '2026-11-25T00:00:00Z' },
+      { type: 'update', id: 'task-1', changes: { title: 'Second' }, queued_at: '2026-11-25T00:01:00Z' },
+    ]));
+    const query = configureWorkspace([{ id: 'task-1', title: 'Original', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    query.eq.mockImplementation(() => Promise.resolve({ error: { message: 'TypeError: Failed to fetch' }, status: 0 }));
+    render(<App />);
+
+    expect(await screen.findByText(/still waiting to sync/)).toBeInTheDocument();
+    expect(query.update).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(window.localStorage.getItem('daylight-task-queue:user-1'))).toHaveLength(2);
+  });
+
+  it('lets the owner manage a shared space: members, invitations and deletion', async () => {
+    configureWorkspace([{ id: 'task-9', title: 'Shared chore', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1' }],
+      { spaces: [{ role: 'owner', workspace: { id: 'space-1', name: 'Flat 4B' } }] });
+    const members = [
+      { user_id: 'user-1', email: 'person@example.com', role: 'owner', joined_at: '2026-11-01T00:00:00Z' },
+      { user_id: 'user-2', email: 'mate@example.com', role: 'member', joined_at: '2026-11-02T00:00:00Z' },
+    ];
+    const results = {
+      list_workspace_members: { data: members, error: null },
+      list_workspace_invites: { data: [{ id: 'inv-1', invite_email: 'new@example.com', invite_token: 'tok', expires_at: '2026-12-30T00:00:00Z' }], error: null },
+    };
+    mocks.rpc.mockImplementation((name) => Promise.resolve(results[name] || { data: name === 'save_my_notification_settings' ? DEFAULT_TEST_SETTINGS : null, error: null }));
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Flat 4B/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Space settings' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Space settings' });
+    expect(await within(dialog).findByText('mate@example.com')).toBeInTheDocument();
+    expect(within(dialog).getByText('new@example.com')).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove mate@example.com' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    expect(await within(dialog).findByText(/mate@example.com was removed/)).toBeInTheDocument();
+    expect(mocks.rpc).toHaveBeenCalledWith('remove_workspace_member', { p_workspace_id: 'space-1', p_user_id: 'user-2' });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke invitation for new@example.com' }));
+    await waitFor(() => expect(within(dialog).queryByText('new@example.com')).not.toBeInTheDocument());
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Delete space/ }));
+    const confirmButton = within(dialog).getByRole('button', { name: 'Delete space' });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText(/to confirm/), { target: { value: 'Flat 4B' } });
+    fireEvent.click(confirmButton);
+
+    expect(await screen.findByText('Deleted “Flat 4B” and its tasks.')).toBeInTheDocument();
+    expect(mocks.rpc).toHaveBeenCalledWith('delete_workspace', { p_workspace_id: 'space-1' });
+    expect(screen.queryByRole('button', { name: /^Flat 4B/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('Shared chore')).not.toBeInTheDocument();
+  });
+
+  it('lets a member leave a shared space, and shows server explanations', async () => {
+    configureWorkspace([], { spaces: [{ role: 'member', workspace: { id: 'space-2', name: 'Thesis group' } }] });
+    let leaveError = { message: 'The owner cannot leave a space. Delete it instead' };
+    mocks.rpc.mockImplementation((name) => {
+      if (name === 'list_workspace_members') return Promise.resolve({ data: [{ user_id: 'user-1', email: 'person@example.com', role: 'member', joined_at: '2026-11-02T00:00:00Z' }], error: null });
+      if (name === 'leave_workspace') { const result = { data: null, error: leaveError }; leaveError = null; return Promise.resolve(result); }
+      return Promise.resolve({ data: name === 'save_my_notification_settings' ? DEFAULT_TEST_SETTINGS : null, error: null });
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Thesis group' }));
+    expect(screen.queryByRole('button', { name: 'Invite' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Space settings' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Space settings' });
+    expect(await within(dialog).findByText('You')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Space name')).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Leave space/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Leave space' }));
+    expect(await within(dialog).findByText('The owner cannot leave a space. Delete it instead.')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Leave space' }));
+    expect(await screen.findByText('You left “Thesis group”.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
+  });
+
+  it('explains when space management needs the latest schema', async () => {
+    configureWorkspace([], { spaces: [{ role: 'owner', workspace: { id: 'space-1', name: 'Flat 4B' } }] });
+    mocks.rpc.mockImplementation((name) => Promise.resolve(name === 'list_workspace_members'
+      ? { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.list_workspace_members in the schema cache' } }
+      : { data: name === 'save_my_notification_settings' ? DEFAULT_TEST_SETTINGS : null, error: null }));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Flat 4B/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Space settings' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Space settings' });
+    expect(await within(dialog).findByText(/needs the latest supabase\/schema.sql/)).toBeInTheDocument();
+  });
+
+  describe('shared spaces', () => {
+    const SPACE = { role: 'owner', workspace: { id: 'space-1', name: 'Flat 4B', description: 'Chores for the flat', color: 'sky' } };
+    const MEMBERS = [
+      { user_id: 'user-1', email: 'person@example.com', role: 'owner', joined_at: '2026-11-01T00:00:00Z' },
+      { user_id: 'user-2', email: 'mate@example.com', role: 'member', joined_at: '2026-11-02T00:00:00Z' },
+    ];
+    const spaceRpc = (extra = {}) => mocks.rpc.mockImplementation((name, args) => {
+      if (extra[name]) return Promise.resolve(typeof extra[name] === 'function' ? extra[name](args) : extra[name]);
+      if (name === 'list_workspace_members') return Promise.resolve({ data: MEMBERS, error: null });
+      if (name === 'list_workspace_invites') return Promise.resolve({ data: [], error: null });
+      return Promise.resolve({ data: name === 'save_my_notification_settings' ? DEFAULT_TEST_SETTINGS : null, error: null });
+    });
+    const openSpace = async () => fireEvent.click(await screen.findByRole('button', { name: /^Flat 4B/ }));
+
+    it('creates a space with a description and colour', async () => {
+      configureWorkspace([]);
+      spaceRpc({ create_space: { data: 'space-9', error: null } });
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared space' }));
+      fireEvent.change(screen.getByLabelText('Space name'), { target: { value: 'Study group' } });
+      fireEvent.change(screen.getByLabelText(/What it’s for/), { target: { value: 'Final-year project' } });
+      fireEvent.click(screen.getByRole('radio', { name: 'Plum' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Create space' }));
+      await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('create_space', { p_name: 'Study group', p_description: 'Final-year project', p_color: 'plum' }));
+    });
+
+    it('falls back to the original function when schema.sql hasn’t been re-run', async () => {
+      configureWorkspace([]);
+      spaceRpc({ create_space: { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.create_space in the schema cache' } }, create_workspace: { data: 'space-9', error: null } });
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'New shared space' }));
+      fireEvent.change(screen.getByLabelText('Space name'), { target: { value: 'Study group' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create space' }));
+      await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('create_workspace', { workspace_name: 'Study group' }));
+    });
+
+    it('shows an overview of the space and filters by assignee', async () => {
+      configureWorkspace([
+        { id: 'task-1', title: 'Take out bins', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1', user_id: 'user-1', assigned_to: 'user-2' },
+        { id: 'task-2', title: 'Buy soap', completed: false, created_at: '2026-11-24T00:00:00Z', workspace_id: 'space-1', user_id: 'user-2', assigned_to: 'user-1' },
+        { id: 'task-3', title: 'Fix tap', completed: true, created_at: '2026-11-23T00:00:00Z', workspace_id: 'space-1', user_id: 'user-1', assigned_to: null },
+        { id: 'task-4', title: 'My diary', completed: false, created_at: '2026-11-23T00:00:00Z', user_id: 'user-1' },
+      ], { spaces: [SPACE] });
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+
+      expect(screen.getByRole('heading', { level: 1, name: 'Flat 4B' })).toBeInTheDocument();
+      expect(screen.getByText('Chores for the flat')).toBeInTheDocument();
+      expect(screen.getByText('1 of 3 done')).toBeInTheDocument();
+      expect(screen.queryByText('My diary')).not.toBeInTheDocument();
+      expect(await screen.findByText('mate')).toBeInTheDocument();
+
+      fireEvent.change(screen.getByRole('combobox', { name: 'Filter by assignee' }), { target: { value: 'me' } });
+      expect(screen.getByText('Buy soap')).toBeInTheDocument();
+      expect(screen.queryByText('Take out bins')).not.toBeInTheDocument();
+      fireEvent.change(screen.getByRole('combobox', { name: 'Filter by assignee' }), { target: { value: 'none' } });
+      expect(screen.getByText('Fix tap')).toBeInTheDocument();
+      expect(screen.queryByText('Buy soap')).not.toBeInTheDocument();
+    });
+
+    it('assigns a task to a member from its details', async () => {
+      const query = configureWorkspace([{ id: 'task-1', title: 'Take out bins', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1', user_id: 'user-1', assigned_to: null }], { spaces: [SPACE] });
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+      fireEvent.click(await screen.findByRole('button', { name: 'Take out bins' }));
+      const assignee = await screen.findByRole('combobox', { name: 'Assignee for Take out bins' });
+      await waitFor(() => expect(within(assignee).getByRole('option', { name: 'mate@example.com' })).toBeInTheDocument());
+      fireEvent.change(assignee, { target: { value: 'user-2' } });
+
+      expect(await screen.findByText('Assigned to mate.')).toBeInTheDocument();
+      expect(query.update).toHaveBeenCalledWith({ assigned_to: 'user-2' });
+    });
+
+    it('assigns a new task while adding it', async () => {
+      const query = configureWorkspace([], { spaces: [SPACE] });
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+      fireEvent.change(screen.getByRole('textbox', { name: 'New task' }), { target: { value: 'Pay internet bill' } });
+      fireEvent.click(screen.getByRole('button', { name: /Details/ }));
+      fireEvent.change(await screen.findByLabelText('Assign to'), { target: { value: 'user-2' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+      await waitFor(() => expect(query.insert).toHaveBeenCalledWith(expect.objectContaining({ title: 'Pay internet bill', workspace_id: 'space-1', assigned_to: 'user-2' })));
+    });
+
+    it('asks before moving a private task into a space, explaining who will see it', async () => {
+      const query = configureWorkspace([{ id: 'task-1', title: 'Plan party', completed: false, created_at: '2026-11-25T00:00:00Z', user_id: 'user-1', notes: 'Secret guest list' }], { spaces: [SPACE] });
+      spaceRpc();
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Plan party' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Move Plan party' }), { target: { value: 'space-1' } });
+
+      const dialog = await screen.findByRole('dialog', { name: 'Move to Flat 4B?' });
+      expect(dialog).toHaveTextContent('Everyone in Flat 4B will be able to see and edit “Plan party”, including its notes and steps.');
+      expect(query.update).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move task' }));
+
+      expect(await screen.findByText('Moved “Plan party” to Flat 4B.')).toBeInTheDocument();
+      expect(query.update).toHaveBeenCalledWith({ workspace_id: 'space-1' });
+      expect(screen.queryByRole('button', { name: 'Plan party' })).not.toBeInTheDocument();
+    });
+
+    it('only lets the task’s creator move it', async () => {
+      configureWorkspace([{ id: 'task-1', title: 'Buy soap', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1', user_id: 'user-2' }], { spaces: [SPACE] });
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+      fireEvent.click(await screen.findByRole('button', { name: 'Buy soap' }));
+      expect(await screen.findByText('Only mate (who added this task) can move it.')).toBeInTheDocument();
+      expect(screen.queryByRole('combobox', { name: 'Move Buy soap' })).not.toBeInTheDocument();
+    });
+
+    it('lets the owner hand the space to another member', async () => {
+      configureWorkspace([], { spaces: [SPACE] });
+      spaceRpc({ transfer_workspace_ownership: { data: null, error: null } });
+      render(<App />);
+      await openSpace();
+      fireEvent.click(screen.getByRole('button', { name: 'Space settings' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Space settings' });
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Make mate@example.com the owner' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Make owner' }));
+
+      expect(await within(dialog).findByText(/mate@example.com now owns this space/)).toBeInTheDocument();
+      expect(mocks.rpc).toHaveBeenCalledWith('transfer_workspace_ownership', { p_workspace_id: 'space-1', p_new_owner: 'user-2' });
+      expect(within(dialog).getByRole('heading', { name: 'Leave this space' })).toBeInTheDocument();
+    });
+
+    it('explains server-side invitation rules, such as someone already being a member', async () => {
+      configureWorkspace([], { spaces: [SPACE] });
+      spaceRpc({ create_workspace_invite: { data: null, error: { code: 'P0001', message: 'That person is already a member of this space' } } });
+      render(<App />);
+      await openSpace();
+      fireEvent.click(screen.getByRole('button', { name: 'Invite' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Invite to Flat 4B' });
+      fireEvent.change(within(dialog).getByLabelText('Their account email'), { target: { value: 'mate@example.com' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create invite link' }));
+      expect(await within(dialog).findByText('That person is already a member of this space.')).toBeInTheDocument();
+    });
+
+    it('explains an expired invitation link', async () => {
+      window.history.replaceState({}, '', '/#invite=11111111-2222-3333-4444-555555555555');
+      configureWorkspace([]);
+      spaceRpc({ accept_workspace_invite: { data: null, error: { code: 'P0001', message: 'This invitation has expired. Ask the owner for a new one' } } });
+      render(<App />);
+      expect(await screen.findByText('This invitation has expired. Ask the owner for a new one.')).toBeInTheDocument();
+    });
+
+    it('returns to Personal with an explanation when you lose access to the open space', async () => {
+      const spaces = [SPACE];
+      const handlers = [];
+      configureWorkspace([{ id: 'task-1', title: 'Take out bins', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1', user_id: 'user-1' }], { spaces });
+      mocks.channel.mockImplementation(() => { const channel = { on: vi.fn((event, filter, callback) => { handlers.push({ table: filter.table, callback }); return channel; }), subscribe: vi.fn() }; return channel; });
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+      expect(await screen.findByText('Take out bins')).toBeInTheDocument();
+
+      spaces.length = 0; // The owner removed us.
+      handlers.filter((handler) => handler.table === 'workspace_members').forEach((handler) => handler.callback());
+
+      expect(await screen.findByText('You no longer have access to “Flat 4B”. Showing your personal tasks.')).toBeInTheDocument();
+      expect(screen.queryByText('Take out bins')).not.toBeInTheDocument();
+    });
+
+    it('still loads tasks before the latest schema.sql has been run, without assignment', async () => {
+      const query = configureWorkspace([{ id: 'task-1', title: 'Old project task', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1' }], { spaces: [SPACE] });
+      const select = query.select.getMockImplementation();
+      query.select.mockImplementation((columns) => (typeof columns === 'string' && columns.includes('assigned_to')
+        ? { order: () => Promise.resolve({ data: null, error: { code: '42703', message: 'column tasks.assigned_to does not exist' } }) }
+        : select(columns)));
+      spaceRpc();
+      render(<App />);
+      await openSpace();
+      expect(await screen.findByText('Old project task')).toBeInTheDocument();
+      expect(screen.queryByRole('combobox', { name: 'Filter by assignee' })).not.toBeInTheDocument();
+    });
   });
 });

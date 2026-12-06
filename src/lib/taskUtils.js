@@ -1,5 +1,17 @@
 export const THEME_KEY = 'daylight-theme';
-export const TASK_COLUMNS = 'id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id,reminder_mode,reminder_offset_minutes,reminder_at,reminder_channel';
+export const LEGACY_TASK_COLUMNS = 'id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id,reminder_mode,reminder_offset_minutes,reminder_at,reminder_channel';
+export const TASK_COLUMNS = `${LEGACY_TASK_COLUMNS},user_id,assigned_to`;
+export const SPACE_COLORS = ['pine', 'marigold', 'brick', 'sky', 'plum', 'slate'];
+
+/** True when a Supabase error means a column from the latest schema.sql doesn't exist yet. */
+export const isMissingColumn = (error) => /42703|PGRST204|column .* does not exist|could not find the .* column/i.test(`${error?.code || ''} ${error?.message || ''}`);
+
+/** Short name for a person: "You", or the part of their email before the @. */
+export function personLabel(person, userId) {
+  if (!person) return 'Former member';
+  if (person.user_id === userId) return 'You';
+  return (person.email || '').split('@')[0] || 'Member';
+}
 export const REMINDER_COLUMNS = 'id,task_id,channel,scheduled_at,status,sent_at,attempt_count,last_error,recipient,updated_at';
 export const DEFAULT_CATEGORIES = ['Work', 'Personal', 'Health', 'Learning', 'Other'];
 
@@ -114,4 +126,27 @@ export function groupTasks(tasks, now = new Date()) {
     { id: 'someday', label: 'No due date', tasks: groups.someday.sort(byCreated) },
     { id: 'done', label: 'Done', tasks: groups.done.sort(byCreated) },
   ].filter((group) => group.tasks.length);
+}
+
+/** True when the search text appears in the task's title, category, priority, notes or steps. */
+export function taskMatchesQuery(task, query) {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const steps = Array.isArray(task.subtasks) ? task.subtasks.map((step) => step?.title || '').join(' ') : '';
+  return `${task.title} ${task.category || ''} ${task.priority || 'normal'} ${task.notes || ''} ${steps}`.toLowerCase().includes(needle);
+}
+
+/** A failed Supabase result that may succeed later (offline, timeout, rate limit, server error). */
+export function isRetryableFailure(result) {
+  const { error, status } = result || {};
+  if (!error) return false;
+  return isNetworkFailure(error) || status === 0 || status === 408 || status === 429 || status >= 500;
+}
+
+/** Tasks newest first, the order the server returns them in. */
+export const byNewest = (a, b) => new Date(b.created_at) - new Date(a.created_at);
+
+/** Supabase errors that mean the database is missing a function or table from schema.sql. */
+export function isSchemaOutdated(error) {
+  return /schema cache|does not exist|PGRST20[0-9]|42883|42P01/i.test(`${error?.code || ''} ${error?.message || ''}`);
 }

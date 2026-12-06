@@ -1,4 +1,4 @@
-import { CalendarClock, CircleCheck, CircleDashed, Inbox, Plus, TriangleAlert, User, Users, X } from 'lucide-react';
+import { CalendarClock, CircleCheck, CircleDashed, Inbox, Plus, TriangleAlert, User, X } from 'lucide-react';
 import { Brand } from './Brand';
 
 const VIEW_ICONS = { all: Inbox, active: CircleDashed, today: CalendarClock, overdue: TriangleAlert, completed: CircleCheck };
@@ -37,11 +37,12 @@ export default function Sidebar({ views, filter, onFilter, workspaces, workspace
             <User size={17} aria-hidden="true" /><span className="nav-label">Personal</span>
           </button></li>
           {workspaces.map((workspace) => <li key={workspace.id}><button type="button" className={`nav-item ${workspaceChoice === workspace.id ? 'is-active' : ''}`} onClick={() => { onWorkspace(workspace.id); onClose(); }} aria-current={workspaceChoice === workspace.id ? 'true' : undefined}>
-            <Users size={17} aria-hidden="true" /><span className="nav-label" title={workspace.name}>{workspace.name}</span>
+            <span className={`space-dot space-dot-nav space-${workspace.color || 'pine'}`} aria-hidden="true" /><span className="nav-label" title={workspace.name}>{workspace.name}</span>
             {workspace.role === 'owner' && <span className="nav-tag">Owner</span>}
           </button></li>)}
         </ul>
         <button type="button" className="nav-add" onClick={onNewSpace}><Plus size={16} aria-hidden="true" />New shared space</button>
+        {workspaces.length === 0 && <p className="sidebar-hint">Share a list with family, classmates or a team. Personal tasks stay private.</p>}
       </nav>
 
       <footer className="sidebar-foot">

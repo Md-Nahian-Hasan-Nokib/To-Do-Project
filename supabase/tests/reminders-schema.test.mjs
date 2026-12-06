@@ -165,5 +165,161 @@ try {
 } catch (error) { check('the service role can read and write the tables the Edge Functions use', false, error.message); }
 await db.exec(`reset role;`);
 
+// 16. Task field limits
+await expectError('notes longer than 4000 characters are rejected', `insert into public.tasks (user_id, title, notes) values ('${U1}', 'x', repeat('a', 4001))`, /tasks_notes_length_check/);
+await expectError('more than 100 steps are rejected', `insert into public.tasks (user_id, title, subtasks) values ('${U1}', 'x', (select jsonb_agg(jsonb_build_object('id', g::text, 'title', 's', 'completed', false)) from generate_series(1, 101) g))`, /tasks_subtasks_length_check/);
+
+// 17. Shared space management
+const asUser = (id) => db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${id}', false);`);
+await asUser(U1);
+const ws = (await one(`select public.create_workspace('Flat 4B') as id`)).id;
+await db.exec(`reset role; insert into public.workspace_members (workspace_id, user_id, role) values ('${ws}', '${U2}', 'member');`);
+const sharedTask = (await one(`insert into public.tasks (user_id, title, workspace_id, due_at, reminder_mode, reminder_offset_minutes) values ('${U2}', 'Buy milk', '${ws}', now() + interval '3 hours', 'offset', 15) returning id`)).id;
+check('a member’s task in a space gets a reminder', (await live(sharedTask)).length === 1);
+
+await asUser(U2);
+const members = await q(`select * from public.list_workspace_members('${ws}')`);
+check('members can list everyone in the space, owner first', members.length === 2 && members[0].role === 'owner' && members[0].email === 'one@example.com', JSON.stringify(members));
+check('a member cannot list pending invitations', (await q(`select * from public.list_workspace_invites('${ws}')`)).length === 0);
+await expectError('a member cannot rename the space', `select public.rename_workspace('${ws}', 'Mine now')`, /Only the owner/);
+await expectError('a member cannot delete the space', `select public.delete_workspace('${ws}')`, /Only the owner/);
+await expectError('a member cannot remove others', `select public.remove_workspace_member('${ws}', '${U1}')`, /Only the owner/);
+
+await asUser(U1);
+await db.exec(`select public.create_workspace_invite('${ws}', 'friend@example.com')`);
+let invites = await q(`select * from public.list_workspace_invites('${ws}')`);
+check('the owner can list pending invitations with their link token', invites.length === 1 && invites[0].invite_email === 'friend@example.com' && invites[0].invite_token, JSON.stringify(invites));
+await db.exec(`select public.revoke_workspace_invite('${invites[0].id}')`);
+check('the owner can revoke an invitation', (await q(`select * from public.list_workspace_invites('${ws}')`)).length === 0);
+await db.exec(`select public.rename_workspace('${ws}', '  Flat 4C  ')`);
+check('the owner can rename the space (trimmed)', (await one(`select name from public.workspaces where id = '${ws}'`)).name === 'Flat 4C');
+await expectError('a blank name is rejected', `select public.rename_workspace('${ws}', '   ')`, /Invalid workspace name/);
+await expectError('the owner cannot remove themselves', `select public.remove_workspace_member('${ws}', '${U1}')`, /cannot remove themselves/);
+await expectError('the owner cannot leave their own space', `select public.leave_workspace('${ws}')`, /cannot leave/);
+await db.exec(`select public.remove_workspace_member('${ws}', '${U2}')`);
+await db.exec(`reset role;`);
+r = await rows(sharedTask);
+check('removing a member keeps their tasks but cancels their reminders', r.length === 1 && r[0].status === 'cancelled' && r[0].last_error === 'No longer a member of this space', JSON.stringify(r));
+await db.exec(`update public.tasks set due_at = due_at + interval '1 hour' where id = '${sharedTask}'`);
+check('rescheduling a departed member’s task does not remind them again', (await live(sharedTask)).length === 0);
+
+await asUser(U2);
+check('a former member can no longer list the space’s members', (await q(`select * from public.list_workspace_members('${ws}')`)).length === 0);
+await expectError('a non-member cannot leave', `select public.leave_workspace('${ws}')`, /not a member/);
+await db.exec(`reset role; insert into public.workspace_members (workspace_id, user_id, role) values ('${ws}', '${U2}', 'member');`);
+await asUser(U2);
+await db.exec(`select public.leave_workspace('${ws}')`);
+await db.exec(`reset role;`);
+check('a member can leave a space', (await q(`select 1 from public.workspace_members where workspace_id = '${ws}' and user_id = '${U2}'`)).length === 0);
+
+await asUser(U1);
+await db.exec(`select public.delete_workspace('${ws}')`);
+await db.exec(`reset role;`);
+check('deleting a space removes it and its tasks', (await q(`select 1 from public.workspaces where id = '${ws}'`)).length === 0 && (await q(`select 1 from public.tasks where id = '${sharedTask}'`)).length === 0);
+
+// 18. Spaces: details, assignment, moving, invitations, ownership and account deletion
+const [A, B, C, D] = ['aaaaaaaa-0000-0000-0000-00000000000a', 'bbbbbbbb-0000-0000-0000-00000000000b', 'cccccccc-0000-0000-0000-00000000000c', 'dddddddd-0000-0000-0000-00000000000d'];
+await db.exec(`insert into auth.users (id, email, email_confirmed_at) values ('${A}', 'a@example.com', now()), ('${B}', 'b@example.com', now()), ('${C}', 'c@example.com', now()), ('${D}', 'd@example.com', now());`);
+// Let tests choose the signed-in email, which accept_workspace_invite checks.
+await db.exec(`create or replace function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;`);
+const signIn = (id, email) => db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${id}', false); select set_config('request.jwt.claims', '${JSON.stringify({ email: email || '' })}', false);`);
+const asAdmin = () => db.exec('reset role;');
+const pending = async (taskId) => q(`select user_id, status from public.task_reminders where task_id = $1 and status = 'pending'`, [taskId]);
+
+await signIn(A, 'a@example.com');
+const space = (await one(`select public.create_space('Study group', '  Thesis work  ', 'sky') as id`)).id;
+const created = await one(`select name, description, color, owner_id from public.workspaces where id = '${space}'`);
+check('a space can be created with a description and colour', created.description === 'Thesis work' && created.color === 'sky' && created.owner_id === A, JSON.stringify(created));
+await expectError('an unknown colour is rejected', `select public.create_space('X', '', 'neon')`, /Invalid space colour/);
+
+// Invitations
+const token1 = (await one(`select public.create_workspace_invite('${space}', 'B@Example.com') as t`)).t;
+const token2 = (await one(`select public.create_workspace_invite('${space}', 'b@example.com') as t`)).t;
+await expectError('members cannot read invitations directly', `select * from public.workspace_invites`, /permission denied/);
+await asAdmin();
+check('inviting the same email twice reuses one invitation', token1 === token2 && (await q(`select 1 from public.workspace_invites where workspace_id = '${space}'`)).length === 1);
+await signIn(A, 'a@example.com');
+await expectError('the owner cannot invite someone already in the space', `select public.create_workspace_invite('${space}', 'a@example.com')`, /already a member/);
+await signIn(C, 'c@example.com');
+await expectError('an invitation cannot be accepted by a different email', `select public.accept_workspace_invite('${token1}')`, /different email address/);
+await expectError('an unknown invitation token is rejected clearly', `select public.accept_workspace_invite('00000000-0000-0000-0000-000000000000')`, /invalid or was revoked/);
+await signIn(B, 'b@example.com');
+check('the invited email can accept', (await one(`select public.accept_workspace_invite('${token1}') as id`)).id === space);
+check('opening the same invitation again is harmless', (await one(`select public.accept_workspace_invite('${token1}') as id`)).id === space);
+await signIn(A, 'a@example.com');
+const expiredToken = (await one(`select public.create_workspace_invite('${space}', 'c@example.com') as t`)).t;
+await asAdmin(); await db.exec(`update public.workspace_invites set expires_at = now() - interval '1 minute' where invite_token = '${expiredToken}'`);
+await signIn(C, 'c@example.com');
+await expectError('an expired invitation explains itself', `select public.accept_workspace_invite('${expiredToken}')`, /has expired/);
+
+// Privacy: an outsider sees nothing of the space
+await asAdmin();
+const shared = (await one(`insert into public.tasks (user_id, title, workspace_id, due_at, reminder_mode, reminder_offset_minutes) values ('${A}', 'Write chapter', '${space}', now() + interval '1 day', 'offset', 60) returning id`)).id;
+const privateTask = (await one(`insert into public.tasks (user_id, title) values ('${A}', 'Diary') returning id`)).id;
+await signIn(C, 'c@example.com');
+check('an outsider cannot read a space’s tasks', (await q(`select 1 from public.tasks where id = '${shared}'`)).length === 0);
+await expectError('an outsider cannot change a space', `select public.update_workspace('${space}', 'Mine', '', 'pine')`, /Only the owner/);
+await signIn(B, 'b@example.com');
+check('a member cannot read another member’s personal task', (await q(`select 1 from public.tasks where id = '${privateTask}'`)).length === 0);
+await expectError('a member cannot promote themselves', `update public.workspace_members set role = 'owner' where user_id = '${B}'`, /permission denied/);
+await expectError('a member cannot transfer the space', `select public.transfer_workspace_ownership('${space}', '${B}')`, /Only the owner/);
+
+// Assignment
+await expectError('a task cannot be assigned to someone outside the space', `update public.tasks set assigned_to = '${C}' where id = '${shared}'`, /member of its space/);
+await db.exec(`update public.tasks set assigned_to = '${B}' where id = '${shared}'`);
+let p1 = await pending(shared);
+check('assigning a task moves its reminder to the assignee', p1.length === 1 && p1[0].user_id === B, JSON.stringify(p1));
+await signIn(A, 'a@example.com');
+await expectError('a personal task cannot be assigned', `update public.tasks set assigned_to = '${A}' where id = '${privateTask}'`, /member of its space/);
+
+// Moving tasks
+await signIn(B, 'b@example.com');
+await expectError('only the task’s creator can move it out of a space', `update public.tasks set workspace_id = null where id = '${shared}'`, /Only the person who created/);
+await signIn(A, 'a@example.com');
+await db.exec(`update public.tasks set workspace_id = null where id = '${shared}'`);
+await asAdmin();
+const moved = await one(`select workspace_id, assigned_to from public.tasks where id = '${shared}'`);
+p1 = await pending(shared);
+check('moving a task to Personal clears its assignee and reminds the creator again', moved.workspace_id === null && moved.assigned_to === null && p1.length === 1 && p1[0].user_id === A, JSON.stringify({ moved, p1 }));
+await signIn(A, 'a@example.com');
+await db.exec(`update public.tasks set workspace_id = '${space}', assigned_to = '${B}' where id = '${shared}'`);
+check('moving a task into a space can assign a member in the same step', (await one(`select assigned_to from public.tasks where id = '${shared}'`)).assigned_to === B);
+
+// Ownership transfer
+await db.exec(`select public.transfer_workspace_ownership('${space}', '${B}')`);
+await asAdmin();
+const roles = Object.fromEntries((await q(`select user_id, role from public.workspace_members where workspace_id = '${space}'`)).map((row) => [row.user_id, row.role]));
+check('ownership transfer swaps the roles and the recorded owner', roles[A] === 'member' && roles[B] === 'owner' && (await one(`select owner_id from public.workspaces where id = '${space}'`)).owner_id === B, JSON.stringify(roles));
+await signIn(A, 'a@example.com');
+await expectError('the previous owner loses owner rights', `select public.update_workspace('${space}', 'Renamed', '', 'pine')`, /Only the owner/);
+await signIn(B, 'b@example.com');
+await db.exec(`select public.update_workspace('${space}', 'Study group 2', 'Final push', 'plum')`);
+check('the new owner can edit the space details', (await one(`select color from public.workspaces where id = '${space}'`)).color === 'plum');
+
+// Leaving clears your assignments
+await db.exec(`select public.transfer_workspace_ownership('${space}', '${A}')`);
+await db.exec(`select public.leave_workspace('${space}')`);
+await asAdmin();
+p1 = await pending(shared);
+check('leaving a space unassigns you and the reminder returns to the creator', (await one(`select assigned_to from public.tasks where id = '${shared}'`)).assigned_to === null && p1.length === 1 && p1[0].user_id === A, JSON.stringify(p1));
+
+// Account deletion keeps shared work
+await db.exec(`insert into public.workspace_members (workspace_id, user_id, role) values ('${space}', '${C}', 'member'), ('${space}', '${D}', 'member');`);
+const cTask = (await one(`insert into public.tasks (user_id, title, workspace_id, due_at, reminder_mode, reminder_offset_minutes) values ('${C}', 'Book room', '${space}', now() + interval '1 day', 'offset', 15) returning id`)).id;
+const cPersonal = (await one(`insert into public.tasks (user_id, title) values ('${C}', 'C private') returning id`)).id;
+await signIn(C, 'c@example.com');
+const cSolo = (await one(`select public.create_space('Just me') as id`)).id;
+await db.exec(`select public.delete_my_account()`);
+await asAdmin();
+const kept = await one(`select user_id, workspace_id, reminder_mode from public.tasks where id = '${cTask}'`);
+check('a member’s deleted account keeps their shared task, now owned by the space owner, reminder off', kept?.user_id === A && kept.workspace_id === space && kept.reminder_mode === 'none', JSON.stringify(kept));
+check('their personal tasks and solo spaces are deleted', (await q(`select 1 from public.tasks where id = '${cPersonal}'`)).length === 0 && (await q(`select 1 from public.workspaces where id = '${cSolo}'`)).length === 0);
+check('the new owner is not reminded about the inherited task', (await pending(cTask)).length === 0);
+
+await db.exec(`delete from auth.users where id = '${A}'`);
+const after = await one(`select owner_id from public.workspaces where id = '${space}'`);
+check('when an owner’s account is deleted, the space passes to the longest-standing member', after?.owner_id === D && (await one(`select role from public.workspace_members where workspace_id = '${space}' and user_id = '${D}'`)).role === 'owner', JSON.stringify(after));
+check('the departed owner’s shared tasks stay in the space', (await one(`select user_id from public.tasks where id = '${shared}'`))?.user_id === D);
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
