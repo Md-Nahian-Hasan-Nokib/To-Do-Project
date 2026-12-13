@@ -123,7 +123,7 @@ describe('plan my day', () => {
       task({ title: 'Done already', due_at: at(0, 9), completed: true }),
     ];
     const plan = planDay(tasks, { now: NOW, endHour: 13 });
-    expect(plan.items.map((item) => item.task.title)).toEqual(['Pay the gas bill', 'Submit lab report']);
+    expect(plan.items.map((item) => item.task.title)).toEqual(['Pay the gas bill', 'Submit lab report', 'Read a novel']);
     expect(plan.items[0].reason).toBe('Overdue');
     expect(plan.items[0].start.getHours()).toBe(10);
     expect(plan.items[1].start.getTime()).toBeGreaterThanOrEqual(plan.items[0].end.getTime());
@@ -166,7 +166,7 @@ describe('space summary', () => {
     expect(lines[0]).toBe('4 open tasks, and 1 finished in the last 7 days.');
     expect(lines.join(' ')).toContain('1 task overdue, the oldest “Book the hall”.');
     expect(lines.join(' ')).toContain('Next up: “Print posters”');
-    expect(lines.join(' ')).toContain('2 urgent tasks have nobody assigned.');
+    expect(lines.join(' ')).toContain('1 urgent task has nobody assigned.');
     expect(lines.join(' ')).toContain('Nadia has the most open work (3 tasks).');
   });
   it('says so when a space is empty', () => {

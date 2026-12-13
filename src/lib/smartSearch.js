@@ -23,7 +23,7 @@ const RULES = [
   { words: ['repeating', 'recurring', 'repeats'], label: 'repeating', test: (task) => Boolean(task.repeat_rule) && task.repeat_rule !== 'none' },
   { words: ['with reminder', 'has reminder', 'reminder on'], label: 'with a reminder', test: (task) => Boolean(task.reminder_mode) && task.reminder_mode !== 'none' },
 ];
-const FILLER = /(?<![\p{L}\p{M}])(?:tasks?|show(?:\s+me)?|find|all|my|the|that\s+are|which\s+are|are|is|due)(?![\p{L}\p{M}])/giu;
+const FILLER = /(?<![\p{L}\p{M}])(?:tasks?|show(?:\s+me)?|find|all|my|the|that\s+are|which\s+are|are|is|due|with|without|in)(?![\p{L}\p{M}])/giu;
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
