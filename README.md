@@ -11,14 +11,16 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 - Undo for deleting a task or clearing completed tasks; nothing is deleted on the server until the undo window closes
 - Task priorities, categories, notes, subtasks, and recurring schedules
 - Month and week calendar views, with drag-and-drop rescheduling
-- Search tasks by title, category, priority, notes or step names, and filter by status or category
+- Search tasks by title, category, priority, notes or step names, or in plain words ("overdue", "due this week high priority", "no date", "আজ", "জরুরি"), and filter by status or category
 - Light and dark themes, responsive layout, and reduced-motion support
 - Browser-local task cache and queued task changes that sync when connectivity returns
 - Email and SMS task reminders, sent by the server at the chosen time even when Daylight is closed
 - Notification settings with phone verification, default reminder timing, test messages and delivery status
 - Optional browser push reminders through a Supabase Edge Function and scheduled job
 - Download tasks as a spreadsheet (CSV), printable checklist, calendar file (.ics) or full JSON backup, from one list or all of them; import from CSV, text or Markdown lists, pasted text, Google Tasks or a Daylight backup, with a preview first
-- Optional AI assistant (Google Gemini): fill in a task from plain words in English or Bangla, pull tasks out of a pasted message or outline, and suggest steps, always with a preview before saving
+- AI assistant, free and in the browser by default, or Google Gemini when the server has a key: fill in a task from plain words or your voice (English or Bangla), pull tasks out of a pasted message, outline or photo, suggest steps, time estimates and reminders, plan your day, catch up on overdue tasks, summarise a shared space, and (Gemini) chat about your tasks. Nothing changes until you confirm it
+- Warns when a new task is already on the list, and suggests who in a space has the fewest open tasks
+- Optional weekly summary email on Monday mornings (off until you turn it on)
 - Account deletion after password confirmation
 
 ## Tech stack
@@ -171,9 +173,22 @@ Three AI features, free by default:
 
 Nothing the AI returns is saved without the person confirming it.
 
+More AI features:
+
+- **Voice**: the microphone button in the add-task box turns speech into text (English or Bangla), using the browser's own speech recognition. In Chrome and Edge that is a Google or Microsoft service; Firefox doesn't offer it, so the button is hidden there.
+- **Duplicate warning**: typing a task that looks like one already on the list shows it, with **Show it**.
+- **Time needed and reminder**: **Fill with AI** also suggests how long the task takes and a reminder that suits its kind (for example a day before an exam). Time needed is saved with the task once the latest schema.sql has run.
+- **Plan my day**: orders today's most urgent open tasks into times that fit before 10 pm. The plan is kept in the browser for the day. Tasks without a due date can be given the planned time.
+- **Catch up**: spreads overdue tasks over the coming days, a few per day, keeping each task's time of day; a custom reminder moves with its task. One **Undo** puts them all back.
+- **Summarise this space**: a short status update for a shared space.
+- **Smart search**: see the Features list.
+- **Learning your categories**: each category you pick for a task teaches the built-in model, in this browser only. **Account menu → AI assistant…** shows its accuracy and what it learned, with **Forget what it learned**.
+- **Read a photo** (Gemini only): **Import tasks → From a photo** reads a notice board, syllabus page or handwritten list. The app shrinks the photo to 1600 px before sending it.
+- **Ask Daylight** (Gemini only): a chat panel that answers questions about your tasks and suggests changes. See below.
+
 ### The built-in model (free, the default)
 
-Daylight has its own small AI model in [src/lib/assistant/](src/lib/assistant/). It runs in the browser, so it costs nothing, works offline and sends nothing anywhere. It loads (about 10 kB gzipped) and trains the first time someone presses an AI button.
+Daylight has its own small AI model in [src/lib/assistant/](src/lib/assistant/). It runs in the browser, so it costs nothing, works offline and sends nothing anywhere. It loads (about 13 kB gzipped) and trains the first time someone presses an AI button.
 
 | Part | File | What it does |
 | --- | --- | --- |
@@ -203,7 +218,29 @@ The key stays on the server: never put it in a `VITE_` variable, which would shi
 
 **Cost and privacy:** the Gemini API has a free tier with per-minute and per-day request limits; when it runs out, the app says the AI is busy and the built-in model answers. On the free tier, Google may use what is sent to improve its products (people may review it), and the privacy notice says so. A key with billing enabled is paid per token and isn't used that way. Check current limits and prices in Google AI Studio.
 
+#### Ask Daylight (the chat)
+
+```
+npx supabase functions deploy ai-chat
+```
+
+The chat uses Gemini function calling with three tools: `find_tasks`, `list_spaces` and `propose_changes`. Its safeguards:
+
+- **It can't change anything itself.** `propose_changes` only sends suggestions back to the app. Each one appears as a card with **Apply** and **Skip**. Applying goes through the same code as doing it by hand, including the offline queue, and a delete gets the usual **Undo**.
+- **It sees only what the person can see.** Reads use a Supabase client that carries the person's own access token, so row-level security applies, and suggested changes to tasks the person can't see are dropped on the server.
+- **It is never offered** deleting or leaving spaces, inviting or removing people, account or contact settings, or deleting the account.
+- **Each message counts once** against the daily limit, however many tool calls it needs, with at most five rounds.
+- Task titles and notes are treated as data, not instructions.
+
 **How it's built:** the function checks the person's sign-in token, counts the request against the daily limit in one database statement, and calls Gemini with structured output (a JSON schema), so the reply has the expected shape. Thinking is set low for quick replies. A request Gemini fails on doesn't count against the daily limit. The person's text is wrapped as data, and every field is checked against the app's limits before it is returned, because Gemini ignores schema rules it doesn't support. All Gemini code is in [supabase/functions/_shared/gemini.ts](supabase/functions/_shared/gemini.ts).
+
+## Weekly summary email
+
+People can turn on a Monday-morning email (8 am in their own time zone) listing what's overdue, what's due in the next seven days, and what they finished in the last seven. It is off by default, needs a confirmed email address, and isn't sent in a week with nothing to report. It uses the same email settings as reminders.
+
+1. Run the latest [supabase/schema.sql](supabase/schema.sql).
+2. `npx supabase functions deploy send-weekly-digest`
+3. Run [supabase/weekly-digest-cron.sql](supabase/weekly-digest-cron.sql) in the SQL editor. It uses the same Vault secrets as the reminder jobs and runs every 15 minutes. A failed send is retried on the next run within the hour.
 
 ## Personal tasks and shared spaces
 
@@ -306,7 +343,12 @@ src/components/SpaceDialogs.jsx  New space, invite and space settings dialogs
 src/components/SpaceOverview.jsx Space header: description, progress, counts, members
 src/hooks/useSpaceMembers.js   Members of the space being viewed
 src/lib/tasksApi.js            Task loading, with a fallback for an older schema
-src/components/Composer.jsx    The add-task form
+src/components/Composer.jsx    The add-task form (voice, duplicate warning, time needed)
+src/components/SmartDialogs.jsx  Plan my day, catch up, space summary and AI insights
+src/components/ChatPanel.jsx   The Ask Daylight chat and its confirmation cards
+src/lib/assistant/             The built-in AI model, its planner and training data
+src/lib/smartSearch.js         Plain-words search ("overdue", "due this week")
+src/lib/aiApi.js, chatApi.js   Calls to the AI Edge Functions, with the built-in fallback
 src/components/                Auth, sidebar, day arc, task rows, calendar, dialogs and menus
 src/lib/taskUtils.js           Date, grouping, cache and offline-queue helpers
 src/lib/reminders.js           Reminder options, schedule preview and labels
@@ -319,6 +361,10 @@ supabase/schema.sql            Database schema, access policies, and functions
 supabase/reminders-cron.sql    Optional push reminder schedule
 supabase/task-reminders-cron.sql  Email/SMS reminder schedule (every minute)
 supabase/functions/send-task-reminders/  Scheduled email/SMS delivery
+supabase/functions/send-weekly-digest/   The opt-in Monday summary email
+supabase/functions/ai-assist/  Gemini for the AI buttons
+supabase/functions/ai-chat/    Gemini for the chat, with read-only tools
+supabase/weekly-digest-cron.sql  Weekly summary schedule (every 15 minutes)
 supabase/functions/notification-contact/ Phone verification and test messages
 supabase/functions/_shared/    Email/SMS providers, templates, phone parsing
 supabase/tests/                Database tests run in PGlite
@@ -335,6 +381,7 @@ supabase/tests/                Database tests run in PGlite
 - Phone verification allows 5 tries per code, counted in the database before each check, so parallel guesses can't get extra tries.
 - Account deletion removes the auth user and cascades related rows. Supabase infrastructure backups may retain deleted data until their configured retention period expires.
 - The Supabase project operator can access project data as an administrator.
+- The Gemini API key is an Edge Function secret only. The AI functions check the sign-in token and a per-person daily limit, and the chat can only read (under row-level security) and suggest; the person confirms every change.
 
 ## License
 

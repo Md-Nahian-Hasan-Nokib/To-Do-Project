@@ -5,7 +5,7 @@ import {
   REMINDER_COLUMNS, byNewest, greetingFor, groupTasks, isDueOn, isNetworkFailure, isOverdue, localDateKey, nextOccurrence,
   personLabel, readQueuedChanges, readStoredTasks, taskCacheKey, toLocalDateTime, withQueuedChanges,
 } from './lib/taskUtils';
-import { DEFAULT_SETTINGS, browserTimeZone, scheduleMessage } from './lib/reminders';
+import { DEFAULT_SETTINGS, browserTimeZone, reminderColumns, scheduleMessage } from './lib/reminders';
 import { fetchTasks, hasAssignmentColumns, hasEstimateColumn } from './lib/tasksApi';
 import { parseSearch } from './lib/smartSearch';
 import { readCorrections, rememberCategory } from './lib/aiMemory';
@@ -32,6 +32,8 @@ import { aiAvailable, createAssistant, prefetchAssistant } from './lib/aiApi';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
 import { CatchUpDialog, InsightsDialog, PlanDialog, SpaceSummaryDialog } from './components/SmartDialogs';
+import ChatPanel, { ChatButton } from './components/ChatPanel';
+import { localToIso, proposalChanges } from './lib/chatApi';
 
 const FILTER_TITLES = { all: 'All tasks', active: 'Open', today: 'Due today', overdue: 'Overdue', completed: 'Completed' };
 const PENDING_LINK_KEY = 'daylight-pending-link';
@@ -119,6 +121,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   // The built-in assistant also learns from the categories you choose (kept in this browser only).
   const assistant = useMemo(() => createAssistant(aiEngine, { personal: () => readCorrections(userId) }), [aiEngine, userId]);
   const [aiDrafts, setAiDrafts] = useState(null);
+  const [chatOpen, setChatOpen] = useState(false);
   useEffect(() => {
     let active = true;
     aiAvailable().then((available) => { if (active && available) setAiEngine('gemini'); });
@@ -482,13 +485,13 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (message) setNotice(`Due date saved. ${message}`);
   };
 
-  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo, steps = [], estimateMinutes = null, aiCategory = null }) => {
+  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo, steps = [], estimateMinutes = null, aiCategory = null, workspaceId }) => {
     setError('');
     const row = {
       id: crypto.randomUUID(), user_id: userId, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority, category, notes,
       subtasks: steps.map((step) => ({ id: crypto.randomUUID(), title: step, completed: false })),
-      repeat_rule: repeatRule, series_id: repeatRule === 'none' ? null : crypto.randomUUID(), workspace_id: workspaceChoice === 'personal' ? null : workspaceChoice, ...reminder,
-      ...(assignedTo && workspaceChoice !== 'personal' ? { assigned_to: assignedTo } : {}),
+      repeat_rule: repeatRule, series_id: repeatRule === 'none' ? null : crypto.randomUUID(), workspace_id: workspaceId !== undefined ? workspaceId : (workspaceChoice === 'personal' ? null : workspaceChoice), ...reminder,
+      ...(assignedTo && workspaceChoice !== 'personal' && workspaceId === undefined ? { assigned_to: assignedTo } : {}),
       ...(estimateMinutes && hasEstimateColumn() ? { estimate_minutes: estimateMinutes } : {}),
     };
     try {
@@ -633,6 +636,36 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       } },
     });
   };
+  /**
+   * Make one change the chat assistant suggested, after the person pressed Apply on it. It goes
+   * through the same paths as doing it by hand (row-level security, offline queue, Undo for
+   * deletes). Resolves to an error message, or null when it worked.
+   */
+  const applyChatProposal = async (proposal) => {
+    if (proposal.kind === 'create') {
+      const dueAt = localToIso(proposal.due);
+      const ok = await addTask({
+        title: proposal.title, dueAt, priority: proposal.priority || 'normal', category: proposal.category || '', notes: proposal.notes || '', repeatRule: 'none',
+        reminder: reminderColumns(dueAt ? defaultReminderChoice : 'none', ''), assignedTo: null,
+        workspaceId: proposal.space_id || undefined,
+      });
+      return ok ? null : 'The task couldn’t be added.';
+    }
+    const task = tasks.find((item) => item.id === proposal.task_id);
+    if (!task) return 'That task isn’t in your list any more.';
+    if (proposal.kind === 'delete') { deleteWithUndo([task], `Deleted “${task.title}”.`); return null; }
+    if (proposal.kind === 'complete' || proposal.kind === 'reopen') {
+      if (task.completed === (proposal.kind === 'complete')) return null;
+      await toggleTask(task);
+      return null;
+    }
+    const changes = proposalChanges(proposal);
+    if (!Object.keys(changes).length) return 'Nothing to change.';
+    const outcome = await saveTaskChanges(task, changes, 'That change couldn’t be saved. Try again.');
+    if (outcome === 'failed') return 'That change couldn’t be saved.';
+    if ('due_at' in changes) refreshReminders();
+    return null;
+  };
   const showTask = (task) => { setQuery(''); setFilter('all'); setCategoryFilter(''); setAssigneeFilter(''); setView('list'); switchDetails(task); };
   const commitCategory = (task, value) => {
     if (value.trim() !== (task.category || '')) updateTaskOrganization(task, { category: value.trim() });
@@ -765,6 +798,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const showGroupHeadings = filter === 'all' || filter === 'active';
   const defaultReminderChoice = notificationSettings.default_offset_minutes == null ? 'none' : String(notificationSettings.default_offset_minutes);
   const openTasks = scopedTasks.filter((task) => !task.completed);
+  const closeChat = useCallback(() => setChatOpen(false), []);
   // In a shared space, your plan holds what's assigned to you or to nobody.
   const planTasks = currentWorkspace ? scopedTasks.filter((task) => !task.assigned_to || task.assigned_to === userId) : scopedTasks;
 
@@ -880,6 +914,10 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     </div>
 
     <Toast key={toast?.id} toast={toast} onDismiss={() => setToast(null)} />
+    {assistant.engine === 'gemini' && <>
+      {!chatOpen && <ChatButton open={chatOpen} onClick={() => setChatOpen(true)} />}
+      <ChatPanel open={chatOpen} onClose={closeChat} onApply={applyChatProposal} now={now} />
+    </>}
 
     <NewSpaceDialog open={dialog === 'new-space'} onClose={() => setDialog(null)} onCreate={createSpace} />
     <InviteDialog open={dialog === 'invite'} onClose={() => setDialog(null)} scopeName={scopeName} onInvite={(target) => spaces.createInvite(workspaceChoice, target)} />

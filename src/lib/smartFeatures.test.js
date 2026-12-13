@@ -4,6 +4,8 @@ import { findDuplicate, titleSimilarity } from './duplicates';
 import { openWorkload, suggestAssignee } from './workload';
 import { MAX_EXAMPLES, clearCorrections, readCorrections, rememberCategory } from './aiMemory';
 import { catchUpPlan, minutesFor, modelReport, planDay, summarizeSpace, understandTask } from './assistant';
+import { describeProposal, proposalChanges } from './chatApi';
+import { estimateLabel } from './taskUtils';
 
 // Wednesday 16 December 2026, 10:00 local time.
 const NOW = new Date(2026, 11, 16, 10, 0);
@@ -171,5 +173,29 @@ describe('space summary', () => {
   });
   it('says so when a space is empty', () => {
     expect(summarizeSpace([], { now: NOW })).toEqual(['This space has no tasks yet.']);
+  });
+});
+
+describe('chat proposals', () => {
+  it('turns an update into only the columns it changes', () => {
+    expect(proposalChanges({ kind: 'update', priority: 'high', notes: null, title: null, due: null, clear_due: false })).toEqual({ priority: 'high' });
+    expect(proposalChanges({ kind: 'update', clear_due: true })).toEqual({ due_at: null });
+    expect(proposalChanges({ kind: 'update', due: '2026-12-15T09:00' })).toEqual({ due_at: new Date('2026-12-15T09:00').toISOString() });
+  });
+
+  it('describes each change in words for its confirmation card', () => {
+    expect(describeProposal({ kind: 'delete', current_title: 'Old flyer' })).toBe('Delete “Old flyer”');
+    expect(describeProposal({ kind: 'complete', current_title: 'Essay' })).toBe('Mark “Essay” done');
+    expect(describeProposal({ kind: 'update', current_title: 'Essay', priority: 'low', clear_due: true })).toBe('Change “Essay”: remove the due date, low priority');
+    expect(describeProposal({ kind: 'create', title: 'Buy milk', priority: 'high' })).toBe('Add “Buy milk”, high priority');
+  });
+});
+
+describe('estimate labels', () => {
+  it('reads naturally for any number of minutes', () => {
+    expect(estimateLabel(45)).toBe('45 min');
+    expect(estimateLabel(90)).toBe('1½ h');
+    expect(estimateLabel(120)).toBe('2 h');
+    expect(estimateLabel(100)).toBe('1 h 40 min');
   });
 });

@@ -1088,5 +1088,138 @@ describe('Daylight account access', () => {
         subtasks: [expect.objectContaining({ title: 'Book hotel' }), expect.objectContaining({ title: 'Buy bus tickets' }), expect.objectContaining({ title: 'Pack rain jacket' })],
       })));
     });
+
+    it('understands searches like “overdue” and says what it is showing', async () => {
+      configureWorkspace([
+        { id: 'task-1', title: 'Late report', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: new Date(Date.now() - 2 * 86400000).toISOString() },
+        { id: 'task-2', title: 'Future report', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: new Date(Date.now() + 20 * 86400000).toISOString() },
+      ]);
+      render(<App />);
+      expect(await screen.findByText('Future report')).toBeInTheDocument();
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'overdue report' } });
+
+      expect(await screen.findByText(/Showing tasks: overdue/)).toHaveTextContent('Showing tasks: overdue matching “report”');
+      expect(screen.getByText('Late report')).toBeInTheDocument();
+      expect(screen.queryByText('Future report')).not.toBeInTheDocument();
+    });
+
+    it('warns about a task that is already on the list', async () => {
+      configureWorkspace([{ id: 'task-1', title: 'Submit the lab report', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'submit lab report' } });
+      expect(await screen.findByText(/Already on your list/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Show it' }));
+      expect(await screen.findByRole('button', { name: 'Save changes' })).toBeInTheDocument();
+    });
+
+    it('remembers a category the person chose, in this browser only', async () => {
+      configureWorkspace([]);
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'Robotics club meeting' } });
+      fireEvent.click(screen.getByRole('button', { name: /Details/ }));
+      fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'Clubs' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+      await waitFor(() => expect(JSON.parse(window.localStorage.getItem('daylight-ai-corrections:user-1') || '[]')).toEqual([
+        expect.objectContaining({ text: 'Robotics club meeting', label: 'Clubs' }),
+      ]));
+      window.localStorage.removeItem('daylight-ai-corrections:user-1');
+    });
+
+    it('plans the day with the built-in assistant without changing anything', async () => {
+      const query = configureWorkspace([{ id: 'task-1', title: 'Overdue essay', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: new Date(Date.now() - 86400000).toISOString(), priority: 'high' }]);
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Plan my day' }));
+      const plan = await screen.findByRole('list', { name: 'Today’s plan' });
+      expect(within(plan).getByText('Overdue essay')).toBeInTheDocument();
+      expect(query.update).not.toHaveBeenCalled();
+      window.localStorage.clear();
+    });
+
+    it('spreads overdue tasks over the next days, with Undo', async () => {
+      const due = new Date(Date.now() - 3 * 86400000);
+      const query = configureWorkspace([{ id: 'task-1', title: 'Missed reading', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: due.toISOString() }]);
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Catch up on 1 overdue task' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Reschedule 1 task' }));
+
+      await waitFor(() => expect(query.update).toHaveBeenCalledWith({ due_at: expect.any(String) }));
+      const moved = new Date(query.update.mock.calls[0][0].due_at);
+      expect(moved.getTime()).toBeGreaterThan(Date.now());
+      expect(moved.getHours()).toBe(due.getHours());
+      expect(await screen.findByText('Rescheduled 1 overdue task.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(query.update).toHaveBeenLastCalledWith({ due_at: due.toISOString() }));
+    });
+
+    it('turns the weekly summary email on', async () => {
+      configureWorkspace([]);
+      const rpc = mocks.rpc.getMockImplementation();
+      mocks.rpc.mockImplementation((name, args) => (name === 'set_weekly_digest' ? Promise.resolve({ data: { enabled: args.p_enabled }, error: null }) : rpc(name, args)));
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+      const toggle = await screen.findByRole('switch', { name: 'Weekly summary email' });
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
+      expect(mocks.rpc).toHaveBeenCalledWith('set_weekly_digest', { p_enabled: true });
+    });
+
+    describe('chat', () => {
+      const TASK = { id: 'task-1', title: 'Old flyer', completed: false, created_at: '2026-11-25T00:00:00Z' };
+      const withChat = (reply) => mocks.invoke.mockImplementation((name, { body }) => Promise.resolve(
+        name === 'ai-chat' ? { data: reply, error: null }
+          : name !== 'ai-assist' ? NOTIFICATION_STATUS
+            : body.action === 'status' ? { data: { configured: true, dailyLimit: 30 }, error: null } : { data: null, error: null }));
+
+      it('is only offered when Gemini is set up', async () => {
+        configureWorkspace([]);
+        render(<App />);
+        await screen.findByRole('textbox', { name: 'New task' });
+        await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('ai-assist', { body: { action: 'status' } }));
+        expect(screen.queryByRole('button', { name: 'Ask Daylight' })).not.toBeInTheDocument();
+      });
+
+      it('changes nothing until the person applies a suggestion, and deletes with Undo', async () => {
+        const query = configureWorkspace([TASK]);
+        withChat({ reply: 'I suggest deleting it.', proposals: [{ kind: 'delete', task_id: 'task-1', current_title: 'Old flyer', reason: 'The event is over.' }] });
+        render(<App />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Ask Daylight' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Message to the assistant' }), { target: { value: 'delete the old flyer task' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        expect(await screen.findByText('I suggest deleting it.')).toBeInTheDocument();
+        const chatCall = mocks.invoke.mock.calls.find(([name]) => name === 'ai-chat');
+        expect(chatCall[1].body.messages).toEqual([{ role: 'user', text: 'delete the old flyer task' }]);
+        expect(screen.getByText('Delete “Old flyer”')).toBeInTheDocument();
+        expect(screen.getByText('Old flyer')).toBeInTheDocument();
+        expect(query.delete).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+        expect(await screen.findByText('Deleted “Old flyer”.')).toBeInTheDocument();
+        expect(screen.getByText('Applied')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(await screen.findByText('Task restored.')).toBeInTheDocument();
+        expect(query.delete).not.toHaveBeenCalled();
+      });
+
+      it('applies a change through the normal save, and skips one the person declines', async () => {
+        const query = configureWorkspace([TASK]);
+        withChat({ reply: 'Two ideas.', proposals: [
+          { kind: 'update', task_id: 'task-1', current_title: 'Old flyer', priority: 'high', reason: 'It’s urgent.' },
+          { kind: 'complete', task_id: 'task-1', current_title: 'Old flyer', reason: 'Maybe done?' },
+        ] });
+        render(<App />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Ask Daylight' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Message to the assistant' }), { target: { value: 'make it urgent' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+        const cards = await screen.findByRole('group', { name: 'Suggested changes' });
+        fireEvent.click(within(cards).getAllByRole('button', { name: 'Skip' })[1]);
+        fireEvent.click(within(cards).getByRole('button', { name: 'Apply' }));
+        await waitFor(() => expect(query.update).toHaveBeenCalledWith({ priority: 'high' }));
+        expect(query.update).not.toHaveBeenCalledWith(expect.objectContaining({ completed: true }));
+        expect(within(cards).getByText('Skipped')).toBeInTheDocument();
+      });
+    });
   });
 });
