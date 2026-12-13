@@ -5,7 +5,11 @@ export const TASK_COLUMNS = `${LEGACY_TASK_COLUMNS},user_id,assigned_to`;
 export const FULL_TASK_COLUMNS = `${TASK_COLUMNS},estimate_minutes,completed_at`;
 /** Choices for how long a task takes, in minutes. */
 export const ESTIMATE_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 480];
-export const estimateLabel = (minutes) => (minutes < 60 ? `${minutes} min` : `${String(minutes / 60).replace('.5', '½')} h`);
+export const estimateLabel = (minutes) => {
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes % 30 === 0) return `${String(minutes / 60).replace('.5', '½')} h`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+};
 export const SPACE_COLORS = ['pine', 'marigold', 'brick', 'sky', 'plum', 'slate'];
 
 /** True when a Supabase error means a column from the latest schema.sql doesn't exist yet. */

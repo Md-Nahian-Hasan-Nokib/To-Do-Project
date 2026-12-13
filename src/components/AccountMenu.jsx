@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { BellRing, ChevronDown, Download, LogOut, Trash2, Upload } from 'lucide-react';
+import { BellRing, Brain, ChevronDown, Download, LogOut, Trash2, Upload } from 'lucide-react';
 
-export default function AccountMenu({ email, onExport, onImport, onSignOut, onDeleteAccount, onNotificationSettings }) {
+export default function AccountMenu({ email, onExport, onImport, onSignOut, onDeleteAccount, onNotificationSettings, onAiInsights }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
@@ -31,6 +31,7 @@ export default function AccountMenu({ email, onExport, onImport, onSignOut, onDe
       </div>
       <div className="menu-group">
         <button type="button" className="menu-item" onClick={run(onNotificationSettings)}><BellRing size={16} aria-hidden="true" />Notification settings</button>
+        {onAiInsights && <button type="button" className="menu-item" onClick={run(onAiInsights)}><Brain size={16} aria-hidden="true" />AI assistant…</button>}
       </div>
       <div className="menu-group">
         <p className="menu-group-label">Your tasks</p>

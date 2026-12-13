@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, Bell, BellOff, BellRing, CalendarDays, Columns3, List, Menu, RefreshCw, Search, Settings2, Trash2, TriangleAlert, X } from 'lucide-react';
+import { ArrowRightLeft, Bell, BellOff, BellRing, CalendarClock, CalendarDays, CalendarSync, Columns3, FileText, List, Menu, RefreshCw, Search, Settings2, Trash2, TriangleAlert, X } from 'lucide-react';
 import { supabase } from './supabaseClient';
 import {
   REMINDER_COLUMNS, byNewest, greetingFor, groupTasks, isDueOn, isNetworkFailure, isOverdue, localDateKey, nextOccurrence,
-  personLabel, readQueuedChanges, readStoredTasks, taskCacheKey, taskMatchesQuery, toLocalDateTime, withQueuedChanges,
+  personLabel, readQueuedChanges, readStoredTasks, taskCacheKey, toLocalDateTime, withQueuedChanges,
 } from './lib/taskUtils';
 import { DEFAULT_SETTINGS, browserTimeZone, scheduleMessage } from './lib/reminders';
-import { fetchTasks, hasAssignmentColumns } from './lib/tasksApi';
+import { fetchTasks, hasAssignmentColumns, hasEstimateColumn } from './lib/tasksApi';
+import { parseSearch } from './lib/smartSearch';
+import { readCorrections, rememberCategory } from './lib/aiMemory';
 import useSpaceMembers from './hooks/useSpaceMembers';
 import SpaceOverview from './components/SpaceOverview';
 import useTaskSync, { NOT_CHANGED } from './hooks/useTaskSync';
@@ -29,6 +31,7 @@ import { toTaskRows } from './lib/importTasks';
 import { aiAvailable, createAssistant, prefetchAssistant } from './lib/aiApi';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
+import { CatchUpDialog, InsightsDialog, PlanDialog, SpaceSummaryDialog } from './components/SmartDialogs';
 
 const FILTER_TITLES = { all: 'All tasks', active: 'Open', today: 'Due today', overdue: 'Overdue', completed: 'Completed' };
 const PENDING_LINK_KEY = 'daylight-pending-link';
@@ -108,11 +111,13 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [reminderRows, setReminderRows] = useState([]);
   const [pendingLink, setPendingLink] = useState(readPendingLink);
 
-  const [dialog, setDialog] = useState(null); // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account' | 'import' | 'export'
+  // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account' | 'import' | 'export' | 'plan' | 'catch-up' | 'space-summary' | 'ai-insights'
+  const [dialog, setDialog] = useState(null);
   // The AI assistant: the free built-in one, or Gemini when the server has a key. aiDrafts: tasks
   // the AI found in the "Fill with AI" box, shown in the import preview when there's more than one.
   const [aiEngine, setAiEngine] = useState('local');
-  const assistant = useMemo(() => createAssistant(aiEngine), [aiEngine]);
+  // The built-in assistant also learns from the categories you choose (kept in this browser only).
+  const assistant = useMemo(() => createAssistant(aiEngine, { personal: () => readCorrections(userId) }), [aiEngine, userId]);
   const [aiDrafts, setAiDrafts] = useState(null);
   useEffect(() => {
     let active = true;
@@ -344,7 +349,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const scopedTasks = useMemo(() => tasks.filter((task) => inScope(task, workspaceChoice)), [tasks, workspaceChoice]);
   const completedCount = scopedTasks.filter((task) => task.completed).length;
   const dueTodayCount = scopedTasks.filter((task) => isDueOn(task, todayKey)).length;
-  const overdueCount = scopedTasks.filter((task) => isOverdue(task, now)).length;
+  const overdueTasks = useMemo(() => scopedTasks.filter((task) => isOverdue(task, now)), [scopedTasks, now]);
+  const overdueCount = overdueTasks.length;
+  const search = useMemo(() => parseSearch(query), [query]);
   const visibleTasks = useMemo(() => {
     const dayKey = localDateKey(now);
     return scopedTasks.filter((task) => {
@@ -355,9 +362,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
         || (filter === 'overdue' && isOverdue(task, now));
       const matchesAssignee = !assigneeFilter
         || (assigneeFilter === 'none' ? !task.assigned_to : task.assigned_to === (assigneeFilter === 'me' ? userId : assigneeFilter));
-      return matchesFilter && matchesAssignee && taskMatchesQuery(task, query) && (!categoryFilter || task.category === categoryFilter);
+      return matchesFilter && matchesAssignee && search.matches(task, now) && (!categoryFilter || task.category === categoryFilter);
     });
-  }, [scopedTasks, filter, query, categoryFilter, assigneeFilter, userId, now]);
+  }, [scopedTasks, filter, search, categoryFilter, assigneeFilter, userId, now]);
   const taskGroups = useMemo(() => groupTasks(visibleTasks, now), [visibleTasks, now]);
   const categories = useMemo(() => [...new Set(scopedTasks.map((task) => task.category).filter(Boolean))].sort(), [scopedTasks]);
   const calendarCells = useMemo(() => {
@@ -475,13 +482,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (message) setNotice(`Due date saved. ${message}`);
   };
 
-  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo, steps = [] }) => {
+  const addTask = async ({ title, dueAt, priority, category, notes, repeatRule, reminder, assignedTo, steps = [], estimateMinutes = null, aiCategory = null }) => {
     setError('');
     const row = {
       id: crypto.randomUUID(), user_id: userId, title, completed: false, created_at: new Date().toISOString(), due_at: dueAt, priority, category, notes,
       subtasks: steps.map((step) => ({ id: crypto.randomUUID(), title: step, completed: false })),
       repeat_rule: repeatRule, series_id: repeatRule === 'none' ? null : crypto.randomUUID(), workspace_id: workspaceChoice === 'personal' ? null : workspaceChoice, ...reminder,
       ...(assignedTo && workspaceChoice !== 'personal' ? { assigned_to: assignedTo } : {}),
+      ...(estimateMinutes && hasEstimateColumn() ? { estimate_minutes: estimateMinutes } : {}),
     };
     try {
       const { error: insertError, queued, data } = await persist({ type: 'insert', row }, { returning: true });
@@ -496,6 +504,8 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       }
       if (!queued) rememberSaved((data || row).id);
       setTasks((current) => [queued ? row : (data || row), ...current]);
+      // A category you chose (or corrected) teaches the built-in assistant your categories.
+      if (category && category !== aiCategory) rememberCategory(userId, title, category);
       // One notice that says everything, rather than a second one replacing the first.
       const notes = [];
       if (assignedTo && assignedTo !== userId) notes.push(`Assigned to ${personLabel(people.get(assignedTo), userId)}.`);
@@ -521,6 +531,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       id: crypto.randomUUID(), title: task.title, completed: false, created_at: new Date().toISOString(), due_at: nextDueAt, priority: task.priority || 'normal', category: task.category || '', notes: task.notes || '',
       subtasks: (task.subtasks || []).map((step) => ({ id: crypto.randomUUID(), title: step.title, completed: false })), repeat_rule: task.repeat_rule, series_id: task.series_id, workspace_id: task.workspace_id || null, ...repeatedReminder(task, nextDueAt),
       ...(task.assigned_to && hasAssignmentColumns() ? { assigned_to: task.assigned_to } : {}),
+      ...(task.estimate_minutes && hasEstimateColumn() ? { estimate_minutes: task.estimate_minutes } : {}),
     };
     const { error: repeatError, queued, data } = await persist({ type: 'insert', row }, { returning: true });
     if (repeatError?.code === '23505') {
@@ -587,9 +598,42 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   };
   const clearCategoryDraft = (taskId) => setCategoryDrafts((current) => { const next = { ...current }; delete next[taskId]; return next; });
   const updateTaskOrganization = async (task, changes) => {
-    await saveTaskChanges(task, changes, 'Priority or category couldn’t be saved. Try again.');
+    const outcome = await saveTaskChanges(task, changes, 'Priority, category or time needed couldn’t be saved. Try again.');
     clearCategoryDraft(task.id);
+    if (outcome !== 'failed' && changes.category) rememberCategory(userId, task.title, changes.category);
   };
+
+  // --- AI planning -------------------------------------------------------------------------
+  /** Save new due dates one by one; a custom reminder moves with its task. Offers Undo. */
+  const rescheduleTasks = async (moves, message) => {
+    setError('');
+    const done = [];
+    for (const { task, due_at: dueAt } of moves) {
+      const iso = new Date(dueAt).toISOString();
+      if (iso === task.due_at) continue;
+      const changes = { due_at: iso };
+      if (task.reminder_mode === 'custom' && task.reminder_at && task.due_at) {
+        changes.reminder_at = new Date(new Date(task.reminder_at).getTime() + (new Date(iso) - new Date(task.due_at))).toISOString();
+      }
+      const outcome = await saveTaskChanges(task, changes, 'Some due dates couldn’t be saved. Try again.');
+      if (outcome !== 'failed') done.push({ task, changes });
+    }
+    setDialog(null);
+    refreshReminders();
+    if (!done.length) return;
+    setNotice({
+      text: message(done.length),
+      action: { label: 'Undo', onClick: async () => {
+        for (const { task, changes } of done) {
+          const restore = Object.fromEntries(Object.keys(changes).map((key) => [key, task[key] ?? null]));
+          await saveTaskChanges({ ...task, ...changes }, restore, 'Some due dates couldn’t be put back. Try again.');
+        }
+        refreshReminders();
+        setNotice('Due dates put back.');
+      } },
+    });
+  };
+  const showTask = (task) => { setQuery(''); setFilter('all'); setCategoryFilter(''); setAssigneeFilter(''); setView('list'); switchDetails(task); };
   const commitCategory = (task, value) => {
     if (value.trim() !== (task.category || '')) updateTaskOrganization(task, { category: value.trim() });
     else clearCategoryDraft(task.id);
@@ -720,6 +764,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   } : null;
   const showGroupHeadings = filter === 'all' || filter === 'active';
   const defaultReminderChoice = notificationSettings.default_offset_minutes == null ? 'none' : String(notificationSettings.default_offset_minutes);
+  const openTasks = scopedTasks.filter((task) => !task.completed);
+  // In a shared space, your plan holds what's assigned to you or to nobody.
+  const planTasks = currentWorkspace ? scopedTasks.filter((task) => !task.assigned_to || task.assigned_to === userId) : scopedTasks;
 
   return <div className="app-shell">
     <a className="skip-link" href="#main">Skip to tasks</a>
@@ -741,7 +788,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
-          <AccountMenu email={email} onExport={() => setDialog('export')} onImport={() => setDialog('import')} onSignOut={signOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
+          <AccountMenu email={email} onExport={() => setDialog('export')} onImport={() => setDialog('import')} onSignOut={signOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} onAiInsights={() => setDialog('ai-insights')} />
         </div>
       </header>
 
@@ -760,10 +807,16 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
           <DayArc tasks={scopedTasks} />
         </section>
 
+        <div className="ai-actions" role="group" aria-label="AI planning">
+          <button type="button" className="button button-ghost button-sm" onClick={() => setDialog('plan')}><CalendarClock size={15} aria-hidden="true" />Plan my day</button>
+          {overdueTasks.length > 0 && <button type="button" className="button button-ghost button-sm" onClick={() => setDialog('catch-up')}><CalendarSync size={15} aria-hidden="true" />Catch up on {plural(overdueTasks.length, 'overdue task')}</button>}
+          {currentWorkspace && <button type="button" className="button button-ghost button-sm" onClick={() => setDialog('space-summary')}><FileText size={15} aria-hidden="true" />Summarise this space</button>}
+        </div>
+
         <Composer ref={composerRef} placeholder={currentWorkspace ? `Add a task to ${scopeName}` : 'What needs doing?'} defaultReminderChoice={defaultReminderChoice}
           settings={notificationSettings} email={email} onOpenSettings={openNotificationSettings} onAdd={addTask} onInvalid={setError}
           ai={{ engine: assistant.engine, read: (text) => assistant.read(text, categories), onManyTasks: (drafts) => { setAiDrafts(drafts); setDialog('import'); } }}
-          assignees={canAssign && members.length > 1 ? members : null} userId={userId} />
+          assignees={canAssign && members.length > 1 ? members : null} userId={userId} existingTasks={openTasks} onShowTask={showTask} showEstimate={hasEstimateColumn()} />
         <CategoryOptions />
 
         <div className="toolbar">
@@ -796,6 +849,10 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
           </div>
         </div>
 
+        {search.labels.length > 0 && <p className="search-understood" role="status">
+          Showing tasks: {search.labels.join(', ')}{search.text ? <> matching “{search.text}”</> : null}
+        </p>}
+
         {error && <div className="banner banner-error" role="alert">
           <TriangleAlert size={18} aria-hidden="true" />
           <p>{error}</p>
@@ -809,7 +866,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             : taskGroups.map((group) => <section className={`task-group group-${group.id}`} key={group.id} aria-label={showGroupHeadings || taskGroups.length > 1 ? group.label : FILTER_TITLES[filter]}>
               {(showGroupHeadings || taskGroups.length > 1) && <h3 className="task-group-title">{group.label}<span>{group.tasks.length}</span></h3>}
               {group.tasks.map((task) => <TaskRow key={task.id} task={task} now={now} onToggle={toggleTask} onDelete={deleteTask} due={rowHandlers.due} details={rowHandlers.details} reminders={reminderHandlers} space={spaceHandlers}
-                organization={{ categoryDraft: categoryDrafts[task.id], onCategoryDraft: (value) => setCategoryDrafts((current) => ({ ...current, [task.id]: value })), onCategoryBlur: commitCategory, onUpdate: updateTaskOrganization }} />)}
+                organization={{ categoryDraft: categoryDrafts[task.id], onCategoryDraft: (value) => setCategoryDrafts((current) => ({ ...current, [task.id]: value })), onCategoryBlur: commitCategory, onUpdate: updateTaskOrganization, showEstimate: hasEstimateColumn() }} />)}
             </section>)}
         </div> : <CalendarView mode={view === 'week' ? 'week' : 'month'} calendarMonth={calendarMonth} calendarCells={calendarCells} weekDays={weekDays} tasksByDay={calendarTasksByDay}
           selectedDay={selectedCalendarDay} onSelectDay={selectCalendarDay} onChangeMonth={changeCalendarMonth} onShiftWeek={shiftWeek} onShowToday={showCurrentMonth} onMoveTask={moveTaskToDay}
@@ -850,7 +907,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     {dialog === 'export' && <ExportDialog open onClose={() => setDialog(null)} scopeName={scopeName} scopedTasks={scopedTasks} allTasks={tasks} spaceCount={workspaces.length}
       {...exportNames} onDone={(message) => { setDialog(null); setNotice(message); }} />}
     {dialog === 'import' && <ImportDialog open onClose={() => { setDialog(null); setAiDrafts(null); }} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks}
-      ai={{ read: (text) => assistant.read(text, categories) }} initialDrafts={aiDrafts} />}
+      ai={{ read: (text) => assistant.read(text, categories), readImage: assistant.readImage ? (base64) => assistant.readImage(base64, categories) : null }} initialDrafts={aiDrafts} />}
+    {dialog === 'plan' && <PlanDialog open onClose={() => setDialog(null)} tasks={planTasks} assistant={assistant} userId={userId} scope={workspaceChoice} now={now}
+      onSetTimes={(moves) => rescheduleTasks(moves, (count) => `Gave ${plural(count, 'task')} a due date from your plan.`)} />}
+    {dialog === 'catch-up' && <CatchUpDialog open onClose={() => setDialog(null)} overdue={overdueTasks} now={now}
+      onApply={(moves) => rescheduleTasks(moves, (count) => `Rescheduled ${plural(count, 'overdue task')}.`)} />}
+    {dialog === 'space-summary' && currentWorkspace && <SpaceSummaryDialog open onClose={() => setDialog(null)} spaceName={scopeName} engine={assistant.engine}
+      summarize={() => assistant.summarizeSpace(scopedTasks, { now: new Date(), people })} />}
+    {dialog === 'ai-insights' && <InsightsDialog open onClose={() => setDialog(null)} engine={assistant.engine} userId={userId} />}
     <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={signOut} />
   </div>;
 }

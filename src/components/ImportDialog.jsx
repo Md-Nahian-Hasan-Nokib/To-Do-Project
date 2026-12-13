@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Check, Download, FileUp, Sparkles, Upload } from 'lucide-react';
+import { ArrowLeft, Camera, Check, Download, FileUp, Sparkles, Upload } from 'lucide-react';
 import Dialog from './Dialog';
 import { CSV_TEMPLATE, FORMAT_LABELS, IMPORT_ACCEPT, parseImport } from '../lib/importTasks';
 import { UTF8_BOM, downloadFile } from '../lib/exportTasks';
 import { formatDueDate } from '../lib/taskUtils';
+import { photoToBase64 } from '../lib/photo';
 
 const PASTE_PLACEHOLDER = 'One task per line, for example:\n- Buy groceries\n- [x] Email the professor\n  - Attach the report\n# Work\n- Prepare slides';
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -14,7 +15,8 @@ const downloadTemplate = () => downloadFile(`${UTF8_BOM}${CSV_TEMPLATE}`, 'dayli
  * Import tasks from a file (CSV, text, Markdown, Daylight or Google Tasks JSON) or pasted text.
  * Shows what will be added, lets the person untick tasks, and unticks ones already in the list.
  */
-// With `ai` ({ read(text) }), pasted text can also be read by AI. `initialDrafts` opens straight on the
+// With `ai` ({ read(text), readImage(base64)? }), pasted text can also be read by AI, and with
+// readImage (Gemini only) a photo of a notice or handwritten list too. `initialDrafts` opens straight on the
 // preview, for tasks the AI already found from the "Fill with AI" box.
 export default function ImportDialog({ open, onClose, scopeName, existingTitles, onImport, ai, initialDrafts }) {
   const existing = useMemo(() => new Set(existingTitles.map(titleKey)), [existingTitles]);
@@ -56,6 +58,18 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
     else show({ format: 'ai', drafts: result.drafts }, '');
   };
 
+  const readPhoto = async (file) => {
+    if (!file || aiBusy) return;
+    setAiBusy(true); setError('');
+    let result;
+    try {
+      const photo = await photoToBase64(file);
+      result = photo.error ? photo : await ai.readImage(photo.base64);
+    } catch { result = { error: 'The AI assistant didn’t respond. Try again.' }; } finally { setAiBusy(false); }
+    if (result.error) setError(result.error);
+    else show({ format: 'ai', drafts: result.drafts }, file.name);
+  };
+
   const readFile = async (file) => {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) { setError('This file is larger than 2 MB. Split it into smaller files.'); return; }
@@ -87,9 +101,21 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
       <div className="segmented import-source" role="group" aria-label="Import from">
         <button type="button" aria-pressed={source === 'file'} onClick={() => { setSource('file'); setError(''); }}>From a file</button>
         <button type="button" aria-pressed={source === 'paste'} onClick={() => { setSource('paste'); setError(''); }}>Paste a list</button>
+        {ai?.readImage && <button type="button" aria-pressed={source === 'photo'} onClick={() => { setSource('photo'); setError(''); }}>From a photo</button>}
       </div>
 
-      {source === 'file' ? <label
+      {source === 'photo' ? <label
+        className={`import-drop${dragging ? ' is-dragging' : ''}`}
+        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => { event.preventDefault(); setDragging(false); readPhoto(event.dataTransfer.files?.[0]); }}
+      >
+        <input className="visually-hidden" type="file" accept="image/*" aria-label="Choose a photo to read" disabled={aiBusy}
+          onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; readPhoto(file); }} />
+        <Camera size={26} aria-hidden="true" />
+        <strong>{aiBusy ? 'Reading the photo…' : <>Drop a photo here, or <span className="import-drop-link">choose a photo</span></>}</strong>
+        <span>A notice board, a whiteboard, a syllabus page or a handwritten list. The photo is sent to Google Gemini to read, and isn’t kept.</span>
+      </label> : source === 'file' ? <label
         className={`import-drop${dragging ? ' is-dragging' : ''}`}
         onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
         onDragLeave={() => setDragging(false)}

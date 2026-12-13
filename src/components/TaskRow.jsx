@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Sparkles, Tag, Trash2, X } from 'lucide-react';
-import { DEFAULT_CATEGORIES, formatDueDate, isDueOn, isOverdue, localDateKey, personLabel, toLocalDateTime } from '../lib/taskUtils';
+import { Bell, BellOff, CalendarClock, CalendarPlus, Check, ChevronDown, Flag, ListChecks, NotebookText, Plus, Repeat, Sparkles, Tag, Timer, Trash2, X } from 'lucide-react';
+import { DEFAULT_CATEGORIES, ESTIMATE_OPTIONS, estimateLabel, formatDueDate, isDueOn, isOverdue, localDateKey, personLabel, toLocalDateTime } from '../lib/taskUtils';
 import { STATUS_LABELS, reminderChoice, reminderColumns, reminderSummary } from '../lib/reminders';
 import ReminderFields from './ReminderFields';
 
@@ -165,6 +165,13 @@ function TaskDetails({ task, details, organization, reminders, space }) {
           <span className="field-label">Category</span>
           <input aria-label={`Category for ${task.title}`} list="task-category-options" maxLength={32} value={categoryValue} placeholder="None" onChange={(event) => organization.onCategoryDraft(event.target.value)} onBlur={(event) => organization.onCategoryBlur(task, event.target.value)} />
         </label>
+        {organization.showEstimate && <label className="field">
+          <span className="field-label">Time needed</span>
+          <select aria-label={`Time needed for ${task.title}`} value={task.estimate_minutes || ''} onChange={(event) => organization.onUpdate(task, { estimate_minutes: event.target.value ? Number(event.target.value) : null })}>
+            <option value="">Not set</option>
+            {[...new Set([...ESTIMATE_OPTIONS, ...(task.estimate_minutes ? [task.estimate_minutes] : [])])].sort((a, b) => a - b).map((minutes) => <option key={minutes} value={minutes}>{estimateLabel(minutes)}</option>)}
+          </select>
+        </label>}
         {space && <SpaceFields task={task} space={space} />}
         {reminders && !task.completed && <TaskReminder key={`${task.reminder_mode}-${task.reminder_offset_minutes}-${task.reminder_at}-${task.reminder_channel}`} task={task} reminders={reminders} />}
         <dl className="task-facts">
@@ -197,7 +204,7 @@ export default function TaskRow({ task, now, onToggle, onDelete, due, details, o
   const latestReminder = reminders?.byTask.get(task.id)?.find((item) => item.status !== 'cancelled');
   const hasReminder = (task.reminder_mode && task.reminder_mode !== 'none' && !task.completed) || latestReminder;
   const assignee = task.assigned_to && space ? space.people.get(task.assigned_to) : null;
-  const hasMeta = Boolean(task.assigned_to && space) || priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes || hasReminder;
+  const hasMeta = Boolean(task.assigned_to && space) || priority !== 'normal' || task.category || (task.repeat_rule && task.repeat_rule !== 'none') || steps.length || task.notes || hasReminder || task.estimate_minutes;
 
   return <article className={`task-row ${task.completed ? 'is-complete' : ''} ${open ? 'is-open' : ''} priority-${priority}`} style={style} id={`task-${task.id}`}>
     <div className="task-line">
@@ -212,6 +219,7 @@ export default function TaskRow({ task, now, onToggle, onDelete, due, details, o
           {priority === 'low' && <span className="meta meta-low">Low priority</span>}
           {task.category && <span className="meta"><Tag size={12} aria-hidden="true" />{task.category}</span>}
           {task.repeat_rule && task.repeat_rule !== 'none' && <span className="meta"><Repeat size={12} aria-hidden="true" />{REPEAT_LABEL[task.repeat_rule] || task.repeat_rule}</span>}
+          {task.estimate_minutes > 0 && !task.completed && <span className="meta" title="Time needed"><Timer size={12} aria-hidden="true" /><span className="visually-hidden">Time needed: </span>{estimateLabel(task.estimate_minutes)}</span>}
           {steps.length > 0 && <span className="meta"><ListChecks size={12} aria-hidden="true" />{doneSteps}/{steps.length}</span>}
           {task.notes && <span className="meta" title="Has notes"><NotebookText size={12} aria-hidden="true" /><span className="visually-hidden">Has notes</span></span>}
           {hasReminder && <ReminderMeta task={task} latest={latestReminder} />}
