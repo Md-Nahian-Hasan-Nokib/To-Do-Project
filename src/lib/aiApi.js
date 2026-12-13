@@ -19,7 +19,7 @@ async function callAi(action, payload = {}) {
   }
 }
 
-/** True when the server has a Claude key. Any failure means "not available", and the built-in assistant is used. */
+/** True when the server has a Gemini key. Any failure means "not available", and the built-in assistant is used. */
 export async function aiAvailable() {
   const { data } = await callAi('status');
   return data?.configured === true;
@@ -36,7 +36,8 @@ export function aiTaskToDraft(task) {
   return {
     title: task.title, due_at: due && !Number.isNaN(due.getTime()) ? due.toISOString() : null, priority: task.priority || 'normal',
     category: task.category || '', notes: task.notes || '', completed: false,
-    subtasks: (task.steps || []).map((title) => ({ title, completed: false })), repeat_rule: 'none', series_id: null,
+    subtasks: (task.steps || []).map((title) => ({ title, completed: false })),
+    repeat_rule: due && ['daily', 'weekly', 'monthly'].includes(task.repeat) ? task.repeat : 'none', series_id: null,
   };
 }
 
@@ -92,11 +93,11 @@ export async function localSuggestSteps(title, notes, existing = []) {
 }
 
 /**
- * The assistant the app uses: Claude when the server has a key, otherwise the built-in one. When a
- * Claude request fails (offline, daily limit reached), the built-in assistant answers instead.
+ * The assistant the app uses: Gemini when the server has a key, otherwise the built-in one. When a
+ * Gemini request fails (offline, daily limit reached), the built-in assistant answers instead.
  */
 export function createAssistant(engine = 'local') {
-  if (engine !== 'claude') {
+  if (engine !== 'gemini') {
     return {
       engine: 'local',
       read: localReadTasks,
@@ -104,7 +105,7 @@ export function createAssistant(engine = 'local') {
     };
   }
   return {
-    engine: 'claude',
+    engine: 'gemini',
     async read(text, categories) {
       const result = await aiReadTasks(text, categories);
       if (!result.error) return result;

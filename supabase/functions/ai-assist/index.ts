@@ -5,14 +5,14 @@
 //   { action: 'steps', title, notes, existing }                 suggest steps for one task
 //
 // Nothing is saved here: the app shows the result and the person decides what to keep.
-// Secrets: ANTHROPIC_API_KEY (required), AI_DAILY_LIMIT (optional, requests per person per day).
+// Secrets: GEMINI_API_KEY (required), GEMINI_MODEL (optional), AI_DAILY_LIMIT (optional,
+// requests per person per day).
 
-import Anthropic from 'npm:@anthropic-ai/sdk@1.17.0';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { env, sanitizeError } from '../_shared/delivery.ts';
 import { cleanSteps, cleanTasks, MAX_INPUT_CHARS, STEPS_SCHEMA, STEPS_SYSTEM, stepsPrompt, TASKS_SCHEMA, TASKS_SYSTEM, tasksPrompt } from '../_shared/ai.ts';
+import { askJson, geminiConfigured, geminiFailure } from '../_shared/gemini.ts';
 
-const MODEL = 'claude-opus-5-5';
 const DEFAULT_DAILY_LIMIT = 30;
 
 const corsHeaders = {
@@ -42,8 +42,8 @@ Deno.serve(async (request) => {
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return problem('Invalid request body.'); }
 
-  const configured = Boolean(env('ANTHROPIC_API_KEY'));
-  if (body.action === 'status') return json({ configured, dailyLimit: dailyLimit() });
+  const configured = geminiConfigured();
+  if (body.action === 'status') return json({ configured, provider: 'gemini', dailyLimit: dailyLimit() });
   if (!configured) return problem('The AI assistant isn’t set up on the server yet.', 503);
 
   // Check the input before counting the request against the daily limit.
@@ -74,40 +74,12 @@ Deno.serve(async (request) => {
   if (total === null) return problem(`You’ve used all ${limit} AI requests for today. They reset at midnight UTC.`, 429);
 
   try {
-    const output = await ask(system, prompt, schema);
-    if (output === 'refused') return problem('The AI couldn’t help with this text. Try rewording it.', 422);
+    const output = await askJson({ system, prompt, schema });
     return body.action === 'tasks' ? json({ tasks: cleanTasks(output), remaining: limit - total }) : json({ steps: cleanSteps(output), remaining: limit - total });
   } catch (error) {
-    return failure(error);
+    const { message, status } = geminiFailure(error, 'ai_assist.error');
+    // A request that failed on Gemini's side doesn't count against the person's daily limit.
+    if (status !== 422) await supabase.rpc('refund_ai_request', { p_user: auth.user.id }).then(() => {}, () => {});
+    return problem(message, status);
   }
 });
-
-async function ask(system: string, prompt: string, schema: Record<string, unknown>): Promise<unknown> {
-  const client = new Anthropic({ apiKey: env('ANTHROPIC_API_KEY') });
-  const response = await client.beta.messages.create({
-    model: MODEL,
-    max_tokens: 8000,
-    // If a safety classifier declines, the API retries on Anthropic's recommended fallback model.
-    betas: ['server-side-fallback-2026-07-01'],
-    fallbacks: 'default',
-    system,
-    messages: [{ role: 'user', content: prompt }],
-    // Reading a short text is quick work: low effort keeps it fast. The format guarantees valid JSON.
-    output_config: { effort: 'low', format: { type: 'json_schema', schema } },
-  });
-  if (response.stop_reason === 'refusal') return 'refused';
-  if (response.stop_reason === 'max_tokens') throw new Error('The AI reply was cut off.');
-  const block = response.content.find((item) => item.type === 'text');
-  if (!block || block.type !== 'text') throw new Error('The AI sent no text.');
-  return JSON.parse(block.text);
-}
-
-function failure(error: unknown) {
-  const log = (kind: string, status?: number) => console.error(JSON.stringify({ event: 'ai_assist.error', kind, status, error: sanitizeError(String((error as Error)?.message || error)) }));
-  if (error instanceof Anthropic.RateLimitError) { log('rate_limit', 429); return problem('The AI is busy right now. Try again in a minute.', 503); }
-  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) { log('auth', error.status); return problem('The AI assistant isn’t set up correctly on the server (the API key was refused).', 503); }
-  if (error instanceof Anthropic.APIConnectionError) { log('connection'); return problem('Couldn’t reach the AI service. Try again.', 502); }
-  if (error instanceof Anthropic.APIError) { log('api', error.status); return problem('The AI service had a problem. Try again.', 502); }
-  log(error instanceof SyntaxError ? 'bad_json' : 'unexpected');
-  return problem('The AI reply couldn’t be read. Try again.', 502);
-}

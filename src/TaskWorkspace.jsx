@@ -109,14 +109,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const [pendingLink, setPendingLink] = useState(readPendingLink);
 
   const [dialog, setDialog] = useState(null); // 'notifications' | 'new-space' | 'invite' | 'manage-space' | 'delete-account' | 'import' | 'export'
-  // The AI assistant: the free built-in one, or Claude when the server has a key. aiDrafts: tasks
+  // The AI assistant: the free built-in one, or Gemini when the server has a key. aiDrafts: tasks
   // the AI found in the "Fill with AI" box, shown in the import preview when there's more than one.
   const [aiEngine, setAiEngine] = useState('local');
   const assistant = useMemo(() => createAssistant(aiEngine), [aiEngine]);
   const [aiDrafts, setAiDrafts] = useState(null);
   useEffect(() => {
     let active = true;
-    aiAvailable().then((available) => { if (active && available) setAiEngine('claude'); });
+    aiAvailable().then((available) => { if (active && available) setAiEngine('gemini'); });
     // Fetch the built-in assistant while the browser is idle, so its buttons work offline too.
     const idle = window.requestIdleCallback ? window.requestIdleCallback(prefetchAssistant, { timeout: 10000 }) : window.setTimeout(prefetchAssistant, 4000);
     return () => { active = false; if (window.cancelIdleCallback && window.requestIdleCallback) window.cancelIdleCallback(idle); else window.clearTimeout(idle); };

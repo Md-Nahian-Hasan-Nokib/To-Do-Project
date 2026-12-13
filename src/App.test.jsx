@@ -928,15 +928,15 @@ describe('Daylight account access', () => {
       : body.action === 'status' ? { data: { configured: true, dailyLimit: 30 }, error: null } : { data: answers[body.action], error: null }));
     const aiCall = (action) => mocks.invoke.mock.calls.find(([name, { body }]) => name === 'ai-assist' && body.action === action);
 
-    // Waits until the app has asked the server about Claude and switched to it.
-    const fillButtonUsingClaude = async () => {
+    // Waits until the app has asked the server about Gemini and switched to it.
+    const fillButtonUsingGemini = async () => {
       const button = await screen.findByRole('button', { name: 'Fill with AI' });
-      await waitFor(() => expect(button).toHaveAttribute('title', expect.stringContaining('Uses Claude')));
+      await waitFor(() => expect(button).toHaveAttribute('title', expect.stringContaining('Uses Google Gemini')));
       return button;
     };
     const localInput = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 
-    it('uses the free built-in assistant, in the browser, when the server has no Claude key', async () => {
+    it('uses the free built-in assistant, in the browser, when the server has no Gemini key', async () => {
       const query = configureWorkspace([]);
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'remind me to pay the electricity bill tomorrow at 9am, urgent' } });
@@ -1001,7 +1001,7 @@ describe('Daylight account access', () => {
       withAi({ tasks: { tasks: [{ title: 'Submit lab report', due: '2026-12-11T17:00', priority: 'high', category: 'Learning', notes: 'Room 402', steps: ['Write intro', 'Add graphs'] }] } });
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'lab report fri 5pm important, room 402' } });
-      fireEvent.click(await fillButtonUsingClaude());
+      fireEvent.click(await fillButtonUsingGemini());
 
       expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
       expect(aiCall('tasks')[1].body).toMatchObject({ text: 'lab report fri 5pm important, room 402', categories: expect.arrayContaining(['Work', 'Personal']) });
@@ -1016,6 +1016,17 @@ describe('Daylight account access', () => {
       })));
     });
 
+    it('keeps the repeat Gemini reads from the text', async () => {
+      configureWorkspace([]);
+      withAi({ tasks: { tasks: [{ title: 'Team stand-up', due: '2026-12-14T09:30', priority: 'normal', category: 'Work', notes: '', steps: [], repeat: 'weekly' }] } });
+      render(<App />);
+      fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'team stand-up every monday 9:30' } });
+      fireEvent.click(await fillButtonUsingGemini());
+
+      expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
+      expect(screen.getByLabelText('Repeat')).toHaveValue('weekly');
+    });
+
     it('opens the import preview when the text holds several tasks', async () => {
       configureWorkspace([{ id: 'a', title: 'Buy milk', completed: false, created_at: '2026-11-20T00:00:00Z' }]);
       withAi({ tasks: { tasks: [
@@ -1024,7 +1035,7 @@ describe('Daylight account access', () => {
       ] } });
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'milk and pay the electricity bill by the 15th' } });
-      fireEvent.click(await fillButtonUsingClaude());
+      fireEvent.click(await fillButtonUsingGemini());
 
       const list = await screen.findByRole('list', { name: 'Tasks to import' });
       expect(within(list).getByText('Pay electricity bill')).toBeInTheDocument();
@@ -1032,18 +1043,18 @@ describe('Daylight account access', () => {
       expect(screen.getByRole('button', { name: 'Import 1 task' })).toBeInTheDocument();
     });
 
-    const claudeLimitReached = () => mocks.invoke.mockImplementation((name, { body }) => {
+    const geminiLimitReached = () => mocks.invoke.mockImplementation((name, { body }) => {
       if (name !== 'ai-assist') return Promise.resolve(NOTIFICATION_STATUS);
       if (body.action === 'status') return Promise.resolve({ data: { configured: true }, error: null });
       return Promise.resolve({ data: null, error: { name: 'FunctionsHttpError', message: 'non-2xx', context: { status: 429, json: async () => ({ error: 'You’ve used all 30 AI requests for today. They reset at midnight UTC.' }) } } });
     });
 
-    it('lets the built-in assistant answer when Claude can’t', async () => {
+    it('lets the built-in assistant answer when Gemini can’t', async () => {
       configureWorkspace([]);
-      claudeLimitReached();
+      geminiLimitReached();
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'gym tomorrow 7am' } });
-      fireEvent.click(await fillButtonUsingClaude());
+      fireEvent.click(await fillButtonUsingGemini());
 
       expect(await screen.findByText(/Filled in by AI/)).toBeInTheDocument();
       expect(aiCall('tasks')).toBeDefined();
@@ -1052,10 +1063,10 @@ describe('Daylight account access', () => {
 
     it('explains a failure instead of filling anything in', async () => {
       configureWorkspace([]);
-      claudeLimitReached();
+      geminiLimitReached();
       render(<App />);
       fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'thanks' } });
-      fireEvent.click(await fillButtonUsingClaude());
+      fireEvent.click(await fillButtonUsingGemini());
 
       expect(await screen.findByText(/used all 30 AI requests for today/)).toBeInTheDocument();
       expect(screen.getByRole('textbox', { name: 'New task' })).toHaveValue('thanks');
@@ -1065,7 +1076,7 @@ describe('Daylight account access', () => {
       const query = configureWorkspace([{ id: 'task-1', title: 'Plan trip to Sylhet', completed: false, created_at: '2026-11-25T00:00:00Z', subtasks: [{ id: 's1', title: 'Book hotel', completed: false }] }]);
       withAi({ steps: { steps: ['Book hotel', 'Buy bus tickets', 'Pack rain jacket'] } });
       render(<App />);
-      await fillButtonUsingClaude();
+      await fillButtonUsingGemini();
       fireEvent.click(await screen.findByRole('button', { name: 'Plan trip to Sylhet' }));
       fireEvent.click(await screen.findByRole('button', { name: /Suggest steps with AI/ }));
 

@@ -18,7 +18,7 @@ Daylight is a calm, responsive task manager built with React and Supabase. Organ
 - Notification settings with phone verification, default reminder timing, test messages and delivery status
 - Optional browser push reminders through a Supabase Edge Function and scheduled job
 - Download tasks as a spreadsheet (CSV), printable checklist, calendar file (.ics) or full JSON backup, from one list or all of them; import from CSV, text or Markdown lists, pasted text, Google Tasks or a Daylight backup, with a preview first
-- Optional AI assistant (Claude): fill in a task from plain words in English or Bangla, pull tasks out of a pasted message or outline, and suggest steps, always with a preview before saving
+- Optional AI assistant (Google Gemini): fill in a task from plain words in English or Bangla, pull tasks out of a pasted message or outline, and suggest steps, always with a preview before saving
 - Account deletion after password confirmation
 
 ## Tech stack
@@ -184,25 +184,26 @@ Daylight has its own small AI model in [src/lib/assistant/](src/lib/assistant/).
 
 On tasks it never saw in training ([heldOut.js](src/lib/assistant/heldOut.js)), it picks the right category 94% of the time and the right task type 100% of the time; the tests fail if either drops below 85%. When it isn't sure, it leaves the category empty and suggests general steps. To teach it more, add examples to `trainingData.js` and run `npx vitest run src/lib/assistant`.
 
-### Claude (optional)
+### Google Gemini (optional)
 
-If the server has an Anthropic API key, the same buttons use Claude (`claude-opus-5-5`) through the `ai-assist` Edge Function instead, which understands freer writing. If a Claude request fails (offline, or the daily limit is reached), the built-in model answers instead. Hover over **Fill with AI** to see which one is in use.
+If the server has a Gemini API key, the same buttons use Google Gemini (`gemini-4-hydrogen` by default) through the `ai-assist` Edge Function instead, which understands freer writing. If a Gemini request fails (offline, or the daily limit is reached), the built-in model answers instead. Hover over **Fill with AI** to see which one is in use.
 
 #### Setup
 
 1. Run the latest [supabase/schema.sql](supabase/schema.sql) in the SQL editor. It adds the `ai_usage` table that enforces the daily limit.
-2. Create an API key at [platform.claude.com](https://platform.claude.com) (Settings → API keys), then store it as a secret and deploy the function:
+2. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey), then store it as a secret and deploy the function:
    ```
-   npx supabase secrets set ANTHROPIC_API_KEY=your-key
+   npx supabase secrets set GEMINI_API_KEY=your-key
    npx supabase functions deploy ai-assist
    ```
+   To use another Gemini model, also set `GEMINI_MODEL` (for example `gemini-3.8-flash`).
 3. Optional: `npx supabase secrets set AI_DAILY_LIMIT=30` sets how many AI requests each person may make per day (default 30, reset at midnight UTC).
 
 The key stays on the server: never put it in a `VITE_` variable, which would ship it to every browser.
 
-**Cost:** Claude Opus 5.5 costs $4 per million input tokens and $20 per million output tokens. One request is a few hundred to a couple of thousand tokens, so roughly one US cent or less each. The daily limit caps the worst case at about 30 cents per person per day.
+**Cost and privacy:** the Gemini API has a free tier with per-minute and per-day request limits; when it runs out, the app says the AI is busy and the built-in model answers. On the free tier, Google may use what is sent to improve its products (people may review it), and the privacy notice says so. A key with billing enabled is paid per token and isn't used that way. Check current limits and prices in Google AI Studio.
 
-**How it's built:** the function checks the person's sign-in token, counts the request against the daily limit in one database statement, and calls Claude with [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), so the reply always matches the expected JSON. Effort is set to `low` for quick replies. If a safety classifier declines a request, `fallbacks: "default"` retries it on Anthropic's recommended fallback model. The person's text is wrapped as data, and every field is checked against the app's limits before it is returned.
+**How it's built:** the function checks the person's sign-in token, counts the request against the daily limit in one database statement, and calls Gemini with structured output (a JSON schema), so the reply has the expected shape. Thinking is set low for quick replies. A request Gemini fails on doesn't count against the daily limit. The person's text is wrapped as data, and every field is checked against the app's limits before it is returned, because Gemini ignores schema rules it doesn't support. All Gemini code is in [supabase/functions/_shared/gemini.ts](supabase/functions/_shared/gemini.ts).
 
 ## Personal tasks and shared spaces
 
