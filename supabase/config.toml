@@ -19,3 +19,7 @@ verify_jwt = false
 # Called by pg_cron; authenticated with the x-reminder-secret header.
 [functions.send-weekly-digest]
 verify_jwt = false
+
+# Called by signed-in users; the function verifies the access token itself, like ai-assist.
+[functions.ai-chat]
+verify_jwt = false

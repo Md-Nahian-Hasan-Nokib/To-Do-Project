@@ -3,10 +3,10 @@ import { DEFAULT_CATEGORIES } from './taskUtils';
 
 const OFFLINE = 'Couldn’t reach the AI assistant. Check your connection, then try again.';
 
-/** Calls the ai-assist Edge Function. Returns { data } or { error: user-facing message, status }. */
-async function callAi(action, payload = {}) {
+/** Calls an AI Edge Function. Returns { data } or { error: user-facing message, status }. */
+export async function callAiFunction(name, payload) {
   try {
-    const { data, error } = await supabase.functions.invoke('ai-assist', { body: { action, ...payload } });
+    const { data, error } = await supabase.functions.invoke(name, { body: payload });
     if (!error) return { data };
     let body = null;
     try { body = await error.context?.json(); } catch { /* Not a JSON error body. */ }
@@ -18,6 +18,7 @@ async function callAi(action, payload = {}) {
     return { error: OFFLINE };
   }
 }
+const callAi = (action, payload = {}) => callAiFunction('ai-assist', { action, ...payload });
 
 /** True when the server has a Gemini key. Any failure means "not available", and the built-in assistant is used. */
 export async function aiAvailable() {
