@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, ChevronDown, Mail, MessageSquare, Send } from 'lucide-react';
+import { Bell, CalendarRange, ChevronDown, Mail, MessageSquare, Send } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { callNotificationContact } from '../lib/notificationApi';
 import { CHANNEL_LABELS, REMINDER_OFFSETS, STATUS_LABELS, browserTimeZone, formatPhone } from '../lib/reminders';
@@ -51,6 +51,53 @@ function useCooldown() {
   }, [until]);
   const start = (seconds) => { const current = Date.now(); setNow(current); setUntil(current + seconds * 1000); };
   return [until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0, start];
+}
+
+/**
+ * The Monday-morning email: what's overdue, due this week and done last week. Off until the person
+ * turns it on. Hidden when the database doesn't have the weekly_digests table yet.
+ */
+function WeeklyDigest({ emailConfirmed }) {
+  const [state, setState] = useState({ loaded: false, available: true, enabled: false });
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState(null);
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const { data, error } = await supabase.from('weekly_digests').select('enabled').maybeSingle();
+        if (active) setState({ loaded: true, available: !error, enabled: Boolean(data?.enabled) });
+      } catch {
+        if (active) setState({ loaded: true, available: false, enabled: false });
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+  if (!state.loaded || !state.available) return null;
+
+  const toggle = async (next) => {
+    setSaving(true); setMessage(null);
+    try {
+      const { data, error } = await supabase.rpc('set_weekly_digest', { p_enabled: next });
+      if (error) setMessage({ tone: 'error', text: error.message || 'The weekly email setting couldn’t be saved. Try again.' });
+      else setState((current) => ({ ...current, enabled: Boolean(data?.enabled ?? next) }));
+    } catch {
+      setMessage({ tone: 'error', text: 'You’re offline. Reconnect, then try again.' });
+    }
+    setSaving(false);
+  };
+
+  return <li className="channel">
+    <div className="channel-row">
+      <span className="settings-icon"><CalendarRange size={17} aria-hidden="true" /></span>
+      <div className="settings-copy">
+        <h4 id="settings-digest-title">Weekly summary email</h4>
+        <p>{emailConfirmed ? 'Monday at 8 am: what’s overdue, what’s due this week, and what you finished last week.' : 'Confirm your email address to get a Monday summary of your week.'}</p>
+      </div>
+      <Switch checked={state.enabled} labelledBy="settings-digest-title" disabled={saving || (!emailConfirmed && !state.enabled)} onChange={toggle} />
+    </div>
+    <Message value={message} />
+  </li>;
 }
 
 const formatWhen = (value) => new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -254,6 +301,7 @@ export default function NotificationSettings({ settings, onSave, onSettingsRepla
           </div>
           {push.error && <p className="form-message is-error" role="alert">{push.error}</p>}
         </li>}
+        <WeeklyDigest emailConfirmed={emailConfirmed} />
       </ul>
     </section>
 
