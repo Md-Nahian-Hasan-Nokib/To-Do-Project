@@ -42,7 +42,7 @@ const DEFAULT_TEST_SETTINGS = { user_id: 'user-1', email_enabled: true, sms_enab
 /** A chainable query whose awaited result is `result`, like a Supabase query builder. */
 function makeQuery(result) {
   const query = {};
-  ['select', 'order', 'insert', 'update', 'delete', 'eq', 'is', 'in', 'limit'].forEach((method) => { query[method] = vi.fn(() => query); });
+  ['select', 'order', 'insert', 'update', 'delete', 'eq', 'is', 'in', 'limit', 'range'].forEach((method) => { query[method] = vi.fn(() => query); });
   query.single = vi.fn().mockResolvedValue({ data: { id: 'new-task', title: 'New task', completed: false, created_at: '2026-11-25T00:00:00Z' }, error: null });
   query.maybeSingle = vi.fn().mockResolvedValue(result);
   query.then = (resolve, reject) => Promise.resolve(result).then(resolve, reject);
@@ -168,7 +168,6 @@ describe('Daylight account access', () => {
     render(<App />);
     fireEvent.change(await screen.findByRole('textbox', { name: 'New task' }), { target: { value: 'New task' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
-
     expect(await screen.findByText('New task')).toBeInTheDocument();
     expect(query.insert).toHaveBeenCalledWith(expect.objectContaining({ title: 'New task', completed: false, due_at: null, priority: 'normal', category: '', notes: '', subtasks: [], repeat_rule: 'none', series_id: null, workspace_id: null }));
     expect(query.insert.mock.calls[0][0].id).toMatch(/^[0-9a-f-]{36}$/i);
@@ -522,7 +521,7 @@ describe('Daylight account access', () => {
     ]));
     const query = configureWorkspace([{ id: 'task-1', title: 'Original', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
     const eq = query.eq.getMockImplementation();
-    query.eq.mockImplementation((column, value) => (value === 'gone-task' ? Promise.resolve({ error: { code: '42501', message: 'permission denied for table tasks' }, status: 403 }) : eq(column, value)));
+    query.eq.mockImplementation((column, value) => (value === 'gone-task' ? makeQuery({ error: { code: '42501', message: 'permission denied for table tasks' }, status: 403 }) : eq(column, value)));
     render(<App />);
 
     expect(await screen.findByText(/1 offline change was rejected by the server and discarded \(42501: permission denied/)).toBeInTheDocument();
@@ -807,7 +806,7 @@ describe('Daylight account access', () => {
       const query = configureWorkspace([{ id: 'task-1', title: 'Old project task', completed: false, created_at: '2026-11-25T00:00:00Z', workspace_id: 'space-1' }], { spaces: [SPACE] });
       const select = query.select.getMockImplementation();
       query.select.mockImplementation((columns) => (typeof columns === 'string' && columns.includes('assigned_to')
-        ? { order: () => Promise.resolve({ data: null, error: { code: '42703', message: 'column tasks.assigned_to does not exist' } }) }
+        ? makeQuery({ data: null, error: { code: '42703', message: 'column tasks.assigned_to does not exist' } })
         : select(columns)));
       spaceRpc();
       render(<App />);

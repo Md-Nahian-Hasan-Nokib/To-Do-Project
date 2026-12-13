@@ -119,16 +119,20 @@ async function sendCode(supabase: SupabaseClient, user: User, rawPhone: unknown)
 async function confirmCode(supabase: SupabaseClient, user: User, rawCode: unknown) {
   const code = typeof rawCode === 'string' ? rawCode.replace(/\s/g, '') : '';
   if (!/^\d{6}$/.test(code)) return problem('Enter the 6-digit code from the text message.');
-  const { data: pending, error: readError } = await supabase.from('phone_verifications').select('*').eq('user_id', user.id).maybeSingle();
-  if (readError) throw readError;
-  if (!pending || new Date(pending.expires_at).getTime() < Date.now()) return problem('That code has expired. Request a new one.');
-  if (pending.attempts >= MAX_CODE_ATTEMPTS) return problem('Too many incorrect attempts. Request a new code.', 429);
+  // Count this try before checking the code, in one statement, so guesses sent at the same moment
+  // can't all get through on the same count.
+  const { data: claimed, error: claimError } = await supabase.rpc('claim_phone_code_attempt', { p_user: user.id, p_max_attempts: MAX_CODE_ATTEMPTS });
+  if (claimError) throw claimError;
+  const pending = Array.isArray(claimed) ? claimed[0] : claimed;
+  if (!pending) {
+    const { data: existing, error: readError } = await supabase.from('phone_verifications').select('expires_at').eq('user_id', user.id).maybeSingle();
+    if (readError) throw readError;
+    if (!existing || new Date(existing.expires_at).getTime() <= Date.now()) return problem('That code has expired. Request a new one.');
+    return problem('Too many incorrect attempts. Request a new code.', 429);
+  }
 
   const matches = safeEqual(await sha256(`${pending.code_salt}:${user.id}:${pending.phone_e164}:${code}`), pending.code_hash);
-  if (!matches) {
-    await supabase.from('phone_verifications').update({ attempts: pending.attempts + 1 }).eq('user_id', user.id);
-    return problem(`That code isn’t right. ${Math.max(0, MAX_CODE_ATTEMPTS - pending.attempts - 1)} attempts left.`);
-  }
+  if (!matches) return problem(`That code isn’t right. ${Math.max(0, MAX_CODE_ATTEMPTS - pending.attempts)} attempts left.`);
 
   const { data: settings, error: saveError } = await supabase.from('notification_settings').upsert({
     user_id: user.id, phone_e164: pending.phone_e164, phone_verified_at: new Date().toISOString(), sms_enabled: true,

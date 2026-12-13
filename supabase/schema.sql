@@ -37,17 +37,7 @@ alter table public.tasks add constraint tasks_subtasks_check check (jsonb_typeof
 alter table public.tasks drop constraint if exists tasks_repeat_rule_check;
 alter table public.tasks add constraint tasks_repeat_rule_check check (repeat_rule in ('none', 'daily', 'weekly', 'monthly'));
 create unique index if not exists tasks_series_due_at_idx on public.tasks (series_id, due_at) where series_id is not null and due_at is not null;
-
-create or replace function public.reset_due_reminder()
-returns trigger language plpgsql set search_path = '' as $$
-begin
-  if new.due_at is distinct from old.due_at then new.reminder_sent_at := null; end if;
-  return new;
-end;
-$$;
-drop trigger if exists reset_due_reminder_on_reschedule on public.tasks;
-create trigger reset_due_reminder_on_reschedule before update of due_at on public.tasks for each row execute function public.reset_due_reminder();
-revoke all on function public.reset_due_reminder() from public, anon, authenticated;
+-- reset_due_reminder() and its trigger are defined after the reminder columns, further down.
 
 create table if not exists public.workspaces (
   id uuid primary key default gen_random_uuid(),
@@ -203,25 +193,26 @@ revoke all on public.push_subscriptions from anon, authenticated;
 grant select, delete on public.push_subscriptions to authenticated;
 grant insert (endpoint, subscription), update (endpoint, subscription) on public.push_subscriptions to authenticated;
 
-create or replace function public.claim_due_tasks()
-returns table (id uuid, user_id uuid, title text, due_at timestamptz)
-language sql security definer set search_path = '' as $$
-  with due as (
-    select tasks.id from public.tasks
-    where tasks.completed = false and tasks.due_at <= now() and tasks.reminder_sent_at is null
-      and exists (select 1 from public.push_subscriptions where push_subscriptions.user_id = coalesce(tasks.assigned_to, tasks.user_id))
-      and (tasks.workspace_id is null or exists (
-        select 1 from public.workspace_members m where m.workspace_id = tasks.workspace_id and m.user_id = coalesce(tasks.assigned_to, tasks.user_id)))
-    order by tasks.due_at
-    limit 200
-    for update skip locked
-  )
-  update public.tasks as tasks set reminder_sent_at = now()
-  from due where tasks.id = due.id
-  returning tasks.id, coalesce(tasks.assigned_to, tasks.user_id), tasks.title, tasks.due_at;
+-- A browser's push subscription belongs to whoever is signed in on it now. When someone else signs
+-- in on the same browser, it moves to them; a plain upsert couldn't do that, because row-level
+-- security hides the previous person's row.
+create or replace function public.save_push_subscription(p_endpoint text, p_subscription jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in first' using errcode = '42501'; end if;
+  if p_endpoint is null or p_endpoint !~ '^https://' or char_length(p_endpoint) > 2000
+    or jsonb_typeof(p_subscription) is distinct from 'object' or p_subscription ->> 'endpoint' is distinct from p_endpoint then
+    raise exception 'Invalid push subscription' using errcode = '22023';
+  end if;
+  delete from public.push_subscriptions where endpoint = p_endpoint and user_id <> auth.uid();
+  insert into public.push_subscriptions (user_id, endpoint, subscription) values (auth.uid(), p_endpoint, p_subscription)
+  on conflict (endpoint) do update set subscription = excluded.subscription;
+end;
 $$;
-revoke all on function public.claim_due_tasks() from public, anon, authenticated;
-grant execute on function public.claim_due_tasks() to service_role;
+revoke all on function public.save_push_subscription(text, jsonb) from public, anon, authenticated;
+grant execute on function public.save_push_subscription(text, jsonb) to authenticated;
+
+-- claim_due_tasks() is defined after the reminder columns, further down.
 
 -- ---------------------------------------------------------------------------
 -- Email and SMS task reminders
@@ -250,6 +241,51 @@ alter table public.tasks add constraint tasks_reminder_mode_check check (
 alter table public.tasks drop constraint if exists tasks_reminder_channel_check;
 alter table public.tasks add constraint tasks_reminder_channel_check check (reminder_channel in ('default', 'email', 'sms', 'both'));
 grant update (reminder_mode, reminder_offset_minutes, reminder_at, reminder_channel) on public.tasks to authenticated;
+
+-- Browser push fires once per reminder. Changing the deadline or the reminder arms it again.
+create or replace function public.reset_due_reminder()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if new.due_at is distinct from old.due_at or new.reminder_mode is distinct from old.reminder_mode
+    or new.reminder_offset_minutes is distinct from old.reminder_offset_minutes or new.reminder_at is distinct from old.reminder_at then
+    new.reminder_sent_at := null;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists reset_due_reminder_on_reschedule on public.tasks;
+create trigger reset_due_reminder_on_reschedule before update of due_at, reminder_mode, reminder_offset_minutes, reminder_at on public.tasks
+  for each row execute function public.reset_due_reminder();
+revoke all on function public.reset_due_reminder() from public, anon, authenticated;
+
+-- Browser push follows the task's own reminder: it fires at the reminder time, only for tasks that
+-- have a reminder turned on, and skips reminders more than an hour late. (Push used to fire at the
+-- deadline of every open task, so turning it on sent one notification per old overdue task.)
+create or replace function public.claim_due_tasks()
+returns table (id uuid, user_id uuid, title text, due_at timestamptz)
+language sql security definer set search_path = '' as $$
+  with due as (
+    select tasks.id from public.tasks
+    cross join lateral (select case
+        when tasks.reminder_mode = 'custom' then tasks.reminder_at
+        when tasks.reminder_mode = 'offset' then tasks.due_at - make_interval(mins => tasks.reminder_offset_minutes)
+      end as fire_at) reminder
+    where tasks.completed = false and tasks.reminder_sent_at is null
+      and reminder.fire_at <= now()
+      and greatest(reminder.fire_at, coalesce(tasks.due_at, reminder.fire_at)) > now() - interval '1 hour'
+      and exists (select 1 from public.push_subscriptions where push_subscriptions.user_id = coalesce(tasks.assigned_to, tasks.user_id))
+      and (tasks.workspace_id is null or exists (
+        select 1 from public.workspace_members m where m.workspace_id = tasks.workspace_id and m.user_id = coalesce(tasks.assigned_to, tasks.user_id)))
+    order by reminder.fire_at
+    limit 200
+    for update of tasks skip locked
+  )
+  update public.tasks as tasks set reminder_sent_at = now()
+  from due where tasks.id = due.id
+  returning tasks.id, coalesce(tasks.assigned_to, tasks.user_id), tasks.title, tasks.due_at;
+$$;
+revoke all on function public.claim_due_tasks() from public, anon, authenticated;
+grant execute on function public.claim_due_tasks() to service_role;
 
 -- Per-user notification preferences. Clients read their own row; they change it only through
 -- save_my_notification_settings() and remove_my_phone(). The phone number and its verification
@@ -305,6 +341,18 @@ create table if not exists public.phone_verifications (
 alter table public.phone_verifications enable row level security;
 alter table public.phone_verifications force row level security;
 revoke all on public.phone_verifications from anon, authenticated;
+
+-- Counts one try at a phone verification code in a single statement, so guesses sent at the same
+-- moment can't all read the same count. Returns the pending code, or nothing once it has expired
+-- or the tries have run out. Server-only.
+create or replace function public.claim_phone_code_attempt(p_user uuid, p_max_attempts integer)
+returns setof public.phone_verifications language sql set search_path = '' as $$
+  update public.phone_verifications set attempts = attempts + 1
+   where user_id = p_user and attempts < p_max_attempts and expires_at > now()
+  returning *;
+$$;
+revoke all on function public.claim_phone_code_attempt(uuid, integer) from public, anon, authenticated;
+grant execute on function public.claim_phone_code_attempt(uuid, integer) to service_role;
 
 -- The delivery schedule and log. One row per task, channel and reminder time.
 create table if not exists public.task_reminders (
@@ -783,6 +831,11 @@ returns void language plpgsql security definer set search_path = '' as $$
 declare me uuid := (select auth.uid());
 begin
   if me is null then raise exception 'Sign in first'; end if;
+  -- The app asks for the password and signs in again just before this, so a sign-in older than
+  -- ten minutes means someone is using a leftover session.
+  if coalesce(nullif(auth.jwt() ->> 'iat', '')::bigint, 0) < extract(epoch from now())::bigint - 600 then
+    raise exception 'Enter your password again to delete your account' using errcode = '42501';
+  end if;
   perform public.preserve_shared_work(me);
   delete from auth.users where id = me;
 end;
@@ -852,4 +905,13 @@ returns integer language sql set search_path = '' as $$
 $$;
 revoke all on function public.claim_ai_request(uuid, integer) from public, anon, authenticated;
 grant execute on function public.claim_ai_request(uuid, integer) to service_role;
+
+-- Gives back a request that failed on the AI provider's side, so it doesn't count. Server-only.
+create or replace function public.refund_ai_request(p_user uuid)
+returns void language sql set search_path = '' as $$
+  update public.ai_usage set requests = greatest(requests - 1, 0)
+   where user_id = p_user and day = (now() at time zone 'utc')::date;
+$$;
+revoke all on function public.refund_ai_request(uuid) from public, anon, authenticated;
+grant execute on function public.refund_ai_request(uuid) to service_role;
 grant select, insert, update, delete on public.ai_usage to service_role;

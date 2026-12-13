@@ -57,8 +57,8 @@ const Composer = forwardRef(function Composer({ placeholder, defaultReminderChoi
     const text = title.trim();
     if (!text || aiBusy) return;
     setAiBusy(true);
-    const result = await ai.read(text);
-    setAiBusy(false);
+    let result;
+    try { result = await ai.read(text); } catch { result = { error: 'The AI assistant didn’t respond. Try again.' }; } finally { setAiBusy(false); }
     if (result.error) { onInvalid(result.error); return; }
     if (result.drafts.length > 1) { ai.onManyTasks(result.drafts); setTitle(''); return; }
     const [draft] = result.drafts;

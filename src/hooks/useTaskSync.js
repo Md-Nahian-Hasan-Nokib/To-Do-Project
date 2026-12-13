@@ -3,11 +3,18 @@ import { supabase } from '../supabaseClient';
 import { taskColumns } from '../lib/tasksApi';
 import { isNetworkFailure, isRetryableFailure, readQueuedChanges, taskQueueKey } from '../lib/taskUtils';
 
+/**
+ * Row-level security turns an update you aren't allowed to make into one that changes nothing,
+ * without an error. Asking for the changed rows back shows it: none means the change didn't happen.
+ */
+export const NOT_CHANGED = { code: 'DAYLIGHT_NOT_CHANGED', message: 'This task was deleted, or you can no longer change it.' };
+const refusedWhenNothingChanged = (result) => (!result.error && Array.isArray(result.data) && result.data.length === 0 ? { ...result, error: NOT_CHANGED } : result);
+
 /** Send one queued or immediate change to Supabase. `returning` asks for the saved row back. */
 export function runTaskOperation(operation, { returning = false } = {}) {
   const tasks = supabase.from('tasks');
   if (operation.type === 'insert') return returning ? tasks.insert(operation.row).select(taskColumns()).single() : tasks.insert(operation.row);
-  if (operation.type === 'update') return tasks.update(operation.changes).eq('id', operation.id);
+  if (operation.type === 'update') return tasks.update(operation.changes).eq('id', operation.id).select('id').then(refusedWhenNothingChanged);
   if (operation.type === 'delete') return tasks.delete().eq('id', operation.id);
   return Promise.resolve({ error: null });
 }

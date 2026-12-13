@@ -50,8 +50,8 @@ export default function ImportDialog({ open, onClose, scopeName, existingTitles,
   const readWithAi = async () => {
     if (!pasted.trim() || aiBusy) return;
     setAiBusy(true); setError('');
-    const result = await ai.read(pasted);
-    setAiBusy(false);
+    let result;
+    try { result = await ai.read(pasted); } catch { result = { error: 'The AI assistant didn’t respond. Try again.' }; } finally { setAiBusy(false); }
     if (result.error) setError(result.error);
     else show({ format: 'ai', drafts: result.drafts }, '');
   };

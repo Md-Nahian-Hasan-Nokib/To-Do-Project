@@ -103,8 +103,10 @@ function SuggestSteps({ details }) {
   const suggest = async () => {
     if (busy || !details.title.trim()) return;
     setBusy(true); setMessage(null);
-    const result = await details.suggestSteps(details.title.trim(), details.notes.trim(), details.subtasks.map((item) => item.title));
-    setBusy(false);
+    let result;
+    try { result = await details.suggestSteps(details.title.trim(), details.notes.trim(), details.subtasks.map((item) => item.title)); }
+    catch { result = { error: 'The AI assistant didn’t respond. Try again.' }; }
+    finally { setBusy(false); }
     if (result.error) { setMessage({ error: true, text: result.error }); return; }
     details.setSubtasks((current) => [...current, ...result.steps.map((title) => ({ id: crypto.randomUUID(), title, completed: false }))]);
     setMessage({ error: false, text: `Added ${result.steps.length} suggested step${result.steps.length === 1 ? '' : 's'}. Remove any you don’t need, then save.` });

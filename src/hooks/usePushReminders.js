@@ -4,17 +4,36 @@ import { vapidKeyBytes } from '../lib/taskUtils';
 
 export const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY || '';
 
+/**
+ * Saves this browser's subscription for the signed-in person, taking it over from whoever used the
+ * browser before. Older databases without save_push_subscription() use a plain upsert.
+ */
+async function saveSubscription(subscription) {
+  const { error } = await supabase.rpc('save_push_subscription', { p_endpoint: subscription.endpoint, p_subscription: subscription.toJSON() });
+  if (!error || !/PGRST202|42883|save_push_subscription/i.test(`${error.code || ''} ${error.message || ''}`)) return error;
+  return (await supabase.from('push_subscriptions').upsert({ endpoint: subscription.endpoint, subscription: subscription.toJSON() }, { onConflict: 'endpoint' })).error;
+}
+
 /** Browser push reminders for this device: subscribe, unsubscribe, and explain failures. */
 export default function usePushReminders({ onError, onNotice }) {
   const [enabled, setEnabled] = useState(false);
   const [pushError, setPushError] = useState('');
 
   useEffect(() => {
-    // Reflect an existing browser push subscription in the settings switch.
-    navigator.serviceWorker?.getRegistration?.('/')
-      .then((registration) => registration?.pushManager?.getSubscription())
-      .then((subscription) => { if (subscription && VAPID_PUBLIC_KEY) setEnabled(true); })
-      .catch(() => {});
+    // Reflect this browser's push subscription in the settings switch. One that isn't yours was left
+    // by someone who used this browser before without signing out, so it's dropped: their
+    // reminders must not show up for you.
+    let active = true;
+    (async () => {
+      const registration = await navigator.serviceWorker?.getRegistration?.('/');
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (!subscription || !VAPID_PUBLIC_KEY) return;
+      const { data, error } = await supabase.from('push_subscriptions').select('endpoint').eq('endpoint', subscription.endpoint).maybeSingle();
+      if (!active) return;
+      if (error || data) setEnabled(true); // When it can't be checked (offline), trust the browser.
+      else await subscription.unsubscribe();
+    })().catch(() => {});
+    return () => { active = false; };
   }, []);
 
   const report = (message) => { onError(message); setPushError(message); };
@@ -56,7 +75,7 @@ export default function usePushReminders({ onError, onNotice }) {
       }
       subscription ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
       stage = 'saving the subscription in Supabase';
-      const { error: saveError } = await supabase.from('push_subscriptions').upsert({ endpoint: subscription.endpoint, subscription: subscription.toJSON() }, { onConflict: 'endpoint' });
+      const saveError = await saveSubscription(subscription);
       if (saveError) throw saveError;
       onError(''); setPushError('');
       setEnabled(true);
@@ -72,5 +91,16 @@ export default function usePushReminders({ onError, onNotice }) {
     }
   };
 
-  return { enabled, toggle, pushError, clearPushError: () => setPushError('') };
+  /** On sign-out: this browser stops getting your reminders, before the next person signs in. */
+  const release = async () => {
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration?.('/');
+      const subscription = await registration?.pushManager?.getSubscription();
+      if (!subscription) return;
+      await supabase.from('push_subscriptions').delete().eq('endpoint', subscription.endpoint);
+      await subscription.unsubscribe();
+    } catch { /* Signing out goes ahead; the next sign-in drops a subscription that isn't theirs. */ }
+  };
+
+  return { enabled, toggle, release, pushError, clearPushError: () => setPushError('') };
 }

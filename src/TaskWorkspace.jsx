@@ -26,13 +26,15 @@ import DeleteAccountDialog from './components/DeleteAccountDialog';
 import ImportDialog from './components/ImportDialog';
 import ExportDialog from './components/ExportDialog';
 import { toTaskRows } from './lib/importTasks';
-import { aiAvailable, createAssistant } from './lib/aiApi';
+import { aiAvailable, createAssistant, prefetchAssistant } from './lib/aiApi';
 import { InviteDialog, ManageSpaceDialog, NewSpaceDialog } from './components/SpaceDialogs';
 import { EmptyState, SkeletonRows, Toast } from './components/Feedback';
 
 const FILTER_TITLES = { all: 'All tasks', active: 'Open', today: 'Due today', overdue: 'Overdue', completed: 'Completed' };
 const PENDING_LINK_KEY = 'daylight-pending-link';
 const LOAD_ERROR = 'Your tasks couldn’t be loaded. Check your connection, then retry.';
+const REALTIME_BATCH_MS = 300;
+const JUST_SAVED_MS = 60000;
 
 /**
  * Links from reminder emails: ?task=<id> opens that task, ?settings=notifications opens settings.
@@ -115,7 +117,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   useEffect(() => {
     let active = true;
     aiAvailable().then((available) => { if (active && available) setAiEngine('claude'); });
-    return () => { active = false; };
+    // Fetch the built-in assistant while the browser is idle, so its buttons work offline too.
+    const idle = window.requestIdleCallback ? window.requestIdleCallback(prefetchAssistant, { timeout: 10000 }) : window.setTimeout(prefetchAssistant, 4000);
+    return () => { active = false; if (window.cancelIdleCallback && window.requestIdleCallback) window.cancelIdleCallback(idle); else window.clearTimeout(idle); };
   }, []);
   const composerRef = useRef(null);
   const searchRef = useRef(null);
@@ -146,7 +150,17 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
 
   // --- Server state ------------------------------------------------------------------------
   const hiddenRef = useRef(() => false);
-  const fromServer = useCallback((rows) => withQueuedChanges(rows || [], readQueuedChanges(userId)).filter((task) => !hiddenRef.current(task.id)), [userId]);
+  // Tasks the server has just added. A list requested a moment before they were saved arrives
+  // without them; they stay (as they are on screen now) until a list that includes them arrives.
+  const justSaved = useRef(new Map()); // id -> when it was saved
+  const rememberSaved = useCallback((id) => { justSaved.current.set(id, Date.now()); }, []);
+  const fromServer = useCallback((rows, current = []) => {
+    const serverRows = rows || [];
+    serverRows.forEach((task) => justSaved.current.delete(task.id));
+    justSaved.current.forEach((savedAt, id) => { if (Date.now() - savedAt > JUST_SAVED_MS) justSaved.current.delete(id); });
+    const kept = current.filter((task) => justSaved.current.has(task.id));
+    return withQueuedChanges([...kept, ...serverRows], readQueuedChanges(userId)).filter((task) => !hiddenRef.current(task.id));
+  }, [userId]);
   const [legacySchema, setLegacySchema] = useState(false);
   const refreshTasks = useCallback(async () => {
     const { data, error: queryError, legacySchema: legacy } = await fetchTasks();
@@ -154,7 +168,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     // A failed refresh keeps the list you have (offline, the cached tasks stay on screen) and only
     // clears its own error message, never one from something else such as a rejected invitation.
     if (queryError) { if (!isNetworkFailure(queryError)) setError(LOAD_ERROR); }
-    else { setError((current) => (current === LOAD_ERROR ? '' : current)); setTasks(fromServer(data)); }
+    else { setError((current) => (current === LOAD_ERROR ? '' : current)); setTasks((current) => fromServer(data, current)); }
     setLoading(false);
   }, [fromServer]);
   const refreshReminders = useCallback(async () => {
@@ -191,7 +205,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       if (!active) return;
       if (legacy) setLegacySchema(true);
       if (queryError && !isNetworkFailure(queryError)) setError(LOAD_ERROR);
-      if (!queryError) setTasks(fromServer(data));
+      if (!queryError) setTasks((current) => fromServer(data, current));
       setLoading(false);
       setTasksFetched(true);
     });
@@ -220,11 +234,26 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     return () => { active = false; };
   }, [refreshReminders]);
   useEffect(() => {
+    // One change can arrive as several events (a task and its reminder rows, or a whole import), so
+    // events within a moment of each other share one refresh.
+    const due = { tasks: false, reminders: false };
+    let timer = null;
+    const schedule = (what) => {
+      due[what] = true;
+      if (what === 'tasks') due.reminders = true;
+      if (timer) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (due.tasks) refreshTasks();
+        if (due.reminders) refreshReminders();
+        due.tasks = false; due.reminders = false;
+      }, REALTIME_BATCH_MS);
+    };
     const channel = supabase.channel(`tasks-${userId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => { refreshTasks(); refreshReminders(); })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_reminders' }, () => refreshReminders())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => schedule('tasks'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'task_reminders' }, () => schedule('reminders'))
       .subscribe();
-    return () => { supabase.removeChannel(channel); };
+    return () => { if (timer) window.clearTimeout(timer); supabase.removeChannel(channel); };
   }, [refreshTasks, refreshReminders, userId]);
   useEffect(() => {
     const onWindowFocus = () => { if (!document.hidden) { refreshTasks(); refreshReminders(); } };
@@ -257,6 +286,9 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   }, [spaces.loaded, workspaces, workspaceChoice, setNotice]);
 
   const push = usePushReminders({ onError: setError, onNotice: setNotice });
+  // Signing out first stops this browser's push reminders, so the next person to use it doesn't
+  // see yours.
+  const signOut = async () => { await push.release(); onSignOut(); };
   useEffect(() => {
     if (!legacySchema) return undefined;
     const timer = window.setTimeout(() => setNotice('Run the latest supabase/schema.sql in Supabase to assign tasks and use the newest space features.'), 0);
@@ -289,6 +321,23 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     }, 0);
     return () => window.clearTimeout(timer);
   }, [pendingLink, tasksFetched, tasks, openDetails]);
+  // A reminder notification clicked while Daylight is already open opens its task here.
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker?.addEventListener) return undefined;
+    const onMessage = async (event) => {
+      if (event.data?.type !== 'daylight-open-link' || typeof event.data.url !== 'string') return;
+      let params;
+      try { params = new URL(event.data.url).searchParams; } catch { return; }
+      const task = params.get('task');
+      const link = { task: /^[0-9a-f-]{36}$/i.test(task || '') ? task : null, settings: params.get('settings') === 'notifications' };
+      if (!link.task && !link.settings) return;
+      if (link.task) await refreshTasks();
+      setPendingLink(link);
+    };
+    worker.addEventListener('message', onMessage);
+    return () => worker.removeEventListener('message', onMessage);
+  }, [refreshTasks]);
 
   // --- Derived lists -----------------------------------------------------------------------
   const todayKey = localDateKey(now);
@@ -441,12 +490,16 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
         else setError(`Task couldn’t be saved: ${insertError.message || 'Supabase returned an unknown error.'}`);
         return false;
       }
+      if (!queued) rememberSaved((data || row).id);
       setTasks((current) => [queued ? row : (data || row), ...current]);
-      if (assignedTo && assignedTo !== userId) setNotice(`Task added and assigned to ${personLabel(people.get(assignedTo), userId)}.`);
+      // One notice that says everything, rather than a second one replacing the first.
+      const notes = [];
+      if (assignedTo && assignedTo !== userId) notes.push(`Assigned to ${personLabel(people.get(assignedTo), userId)}.`);
       if (reminder.reminder_mode !== 'none') {
-        if (queued) setNotice('Task saved offline. Its reminder will be scheduled when you reconnect.');
-        else { const message = scheduleMessage(row, notificationSettings); if (message) setNotice(`Task added. ${message}`); refreshReminders(); }
+        if (queued) notes.push('Saved offline. Its reminder will be scheduled when you reconnect.');
+        else { const message = scheduleMessage(row, notificationSettings); if (message) notes.push(message); refreshReminders(); }
       }
+      if (notes.length) setNotice(`Task added. ${notes.join(' ')}`);
       return true;
     } catch (saveError) {
       setError(isNetworkFailure(saveError) ? 'Couldn’t reach Supabase. Check your connection, then try again.' : `Task couldn’t be saved: ${saveError?.message || 'Unexpected error.'}`);
@@ -466,7 +519,14 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       ...(task.assigned_to && hasAssignmentColumns() ? { assigned_to: task.assigned_to } : {}),
     };
     const { error: repeatError, queued, data } = await persist({ type: 'insert', row }, { returning: true });
+    if (repeatError?.code === '23505') {
+      // Completed, reopened and completed again: the next one was already created the first time.
+      setNotice(`Done. The next “${task.title}” is already scheduled.`);
+      refreshTasks();
+      return;
+    }
     if (repeatError) { setError('Task completed, but the next repeat couldn’t be created. Check your connection.'); return; }
+    if (!queued) rememberSaved((data || row).id);
     setTasks((current) => [queued ? row : (data || row), ...current]);
     setNotice(`Done. The next “${task.title}” is scheduled.`);
   };
@@ -476,6 +536,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (!doomed.length) return;
     setError('');
     const ids = new Set(doomed.map((task) => task.id));
+    ids.forEach((id) => justSaved.current.delete(id));
     setTasks((current) => current.filter((item) => !ids.has(item.id)));
     if (ids.has(detailsTaskId)) setDetailsTaskId(null);
     const batchId = undoable.schedule(doomed);
@@ -654,7 +715,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
             {deliveryOn ? <Bell size={17} aria-hidden="true" /> : <BellOff size={17} aria-hidden="true" />}<span>Reminders</span>
           </button>
           <ThemeToggle theme={theme} onToggle={onToggleTheme} compact />
-          <AccountMenu email={email} onExport={() => setDialog('export')} onImport={() => setDialog('import')} onSignOut={onSignOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
+          <AccountMenu email={email} onExport={() => setDialog('export')} onImport={() => setDialog('import')} onSignOut={signOut} onDeleteAccount={() => setDialog('delete-account')} onNotificationSettings={openNotificationSettings} />
         </div>
       </header>
 
@@ -764,6 +825,6 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
       {...exportNames} onDone={(message) => { setDialog(null); setNotice(message); }} />}
     {dialog === 'import' && <ImportDialog open onClose={() => { setDialog(null); setAiDrafts(null); }} scopeName={scopeName} existingTitles={scopedTasks.map((task) => task.title)} onImport={importTasks}
       ai={{ read: (text) => assistant.read(text, categories) }} initialDrafts={aiDrafts} />}
-    <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={onSignOut} />
+    <DeleteAccountDialog open={dialog === 'delete-account'} onClose={() => setDialog(null)} email={email} taskCount={tasks.filter((task) => !task.workspace_id).length} onDeleted={signOut} />
   </div>;
 }

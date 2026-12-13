@@ -61,19 +61,32 @@ export async function aiSuggestSteps(title, notes, existing = []) {
 
 const knownCategories = (categories) => [...new Set([...categories, ...DEFAULT_CATEGORIES])].slice(0, 30);
 
-// The built-in assistant loads, and trains its models, the first time someone uses it.
-const loadAssistant = () => import('./assistant');
+// The built-in assistant loads, and trains its models, the first time someone uses it. A failed
+// download (offline, or a new version of the app was deployed) is tried again next time.
+let assistantModule = null;
+const loadAssistant = () => {
+  assistantModule ||= import('./assistant').catch((error) => { assistantModule = null; throw error; });
+  return assistantModule;
+};
+const NOT_LOADED = 'The built-in assistant couldn’t load. Check your connection, then try again.';
+
+/** Downloads the built-in assistant ahead of time, so it's ready (and works offline) when needed. */
+export function prefetchAssistant() {
+  loadAssistant().catch(() => { /* Loaded again when it's used. */ });
+}
 
 /** The built-in assistant (src/lib/assistant), free and in the browser. Returns { drafts } or { error }. */
 export async function localReadTasks(text, categories = []) {
-  const { readTasks } = await loadAssistant();
+  let readTasks;
+  try { ({ readTasks } = await loadAssistant()); } catch { return { error: NOT_LOADED }; }
   const drafts = readTasks(text, { categories: knownCategories(categories) });
   return drafts.length ? { drafts } : { error: 'No tasks found in that text. Say what needs doing and when, like “submit lab report Friday 5pm”.' };
 }
 
 /** Steps from the built-in assistant, leaving out ones the task already has. Returns { steps } or { error }. */
 export async function localSuggestSteps(title, notes, existing = []) {
-  const { suggestStepsFor } = await loadAssistant();
+  let suggestStepsFor;
+  try { ({ suggestStepsFor } = await loadAssistant()); } catch { return { error: NOT_LOADED }; }
   const { steps } = suggestStepsFor(title, notes, existing);
   return steps.length ? { steps } : { error: 'No new steps to suggest for this task.' };
 }

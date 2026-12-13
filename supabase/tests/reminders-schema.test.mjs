@@ -222,7 +222,8 @@ const [A, B, C, D] = ['aaaaaaaa-0000-0000-0000-00000000000a', 'bbbbbbbb-0000-000
 await db.exec(`insert into auth.users (id, email, email_confirmed_at) values ('${A}', 'a@example.com', now()), ('${B}', 'b@example.com', now()), ('${C}', 'c@example.com', now()), ('${D}', 'd@example.com', now());`);
 // Let tests choose the signed-in email, which accept_workspace_invite checks.
 await db.exec(`create or replace function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;`);
-const signIn = (id, email) => db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${id}', false); select set_config('request.jwt.claims', '${JSON.stringify({ email: email || '' })}', false);`);
+// iat is when the person signed in; delete_my_account() wants a recent one.
+const signIn = (id, email, iat = Math.floor(Date.now() / 1000)) => db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${id}', false); select set_config('request.jwt.claims', '${JSON.stringify({ email: email || '', iat })}', false);`);
 const asAdmin = () => db.exec('reset role;');
 const pending = async (taskId) => q(`select user_id, status from public.task_reminders where task_id = $1 and status = 'pending'`, [taskId]);
 
@@ -307,6 +308,8 @@ check('leaving a space unassigns you and the reminder returns to the creator', (
 await db.exec(`insert into public.workspace_members (workspace_id, user_id, role) values ('${space}', '${C}', 'member'), ('${space}', '${D}', 'member');`);
 const cTask = (await one(`insert into public.tasks (user_id, title, workspace_id, due_at, reminder_mode, reminder_offset_minutes) values ('${C}', 'Book room', '${space}', now() + interval '1 day', 'offset', 15) returning id`)).id;
 const cPersonal = (await one(`insert into public.tasks (user_id, title) values ('${C}', 'C private') returning id`)).id;
+await signIn(C, 'c@example.com', Math.floor(Date.now() / 1000) - 3600);
+await expectError('deleting an account needs a recent sign-in', `select public.delete_my_account()`, /password again/);
 await signIn(C, 'c@example.com');
 const cSolo = (await one(`select public.create_space('Just me') as id`)).id;
 await db.exec(`select public.delete_my_account()`);
@@ -330,6 +333,66 @@ await db.exec(`reset role;`);
 await asUser(D);
 await expectError('people can’t read or reset their own AI usage', `select * from public.ai_usage`, /permission denied/);
 await expectError('people can’t call the AI limit function directly', `select public.claim_ai_request('${D}', 1000)`, /permission denied/);
+await db.exec(`reset role;`);
+
+// A failed AI request is given back
+await db.exec(`set role service_role; select public.refund_ai_request('${D}');`);
+check('a failed AI request is given back', (await one(`select public.claim_ai_request('${D}', 2) as total`)).total === 2);
+await db.exec(`reset role;`);
+await asUser(D);
+await expectError('people can’t give back their own AI requests', `select public.refund_ai_request('${D}')`, /permission denied/);
+await db.exec(`reset role;`);
+
+// Phone codes: each try is counted in one statement
+await db.exec(`insert into public.phone_verifications (user_id, phone_e164, code_hash, code_salt, expires_at) values ('${D}', '+8801712345678', 'h', 's', now() + interval '10 minutes')`);
+await db.exec(`set role service_role;`);
+const tries = [];
+for (let i = 0; i < 6; i += 1) tries.push((await q(`select attempts from public.claim_phone_code_attempt('${D}', 5)`))[0]?.attempts ?? null);
+check('a phone code allows five tries, then none', JSON.stringify(tries) === '[1,2,3,4,5,null]', JSON.stringify(tries));
+await db.exec(`reset role; update public.phone_verifications set attempts = 0, expires_at = now() - interval '1 second' where user_id = '${D}'; set role service_role;`);
+check('an expired phone code allows no tries', (await q(`select * from public.claim_phone_code_attempt('${D}', 5)`)).length === 0);
+await db.exec(`reset role;`);
+await asUser(D);
+await expectError('people can’t count phone code tries themselves', `select * from public.claim_phone_code_attempt('${D}', 5)`, /permission denied/);
+await db.exec(`reset role;`);
+
+// Browser push: one browser, whoever is signed in on it
+const endpoint = 'https://push.example.com/abc';
+const subscription = JSON.stringify({ endpoint, keys: { p256dh: 'k', auth: 'a' } });
+await asUser(B);
+await db.exec(`select public.save_push_subscription('${endpoint}', '${subscription}')`);
+await db.exec(`select public.save_push_subscription('${endpoint}', '${subscription}')`);
+await asUser(D);
+await db.exec(`select public.save_push_subscription('${endpoint}', '${subscription}')`);
+await expectError('a push subscription must match its endpoint', `select public.save_push_subscription('https://push.example.com/other', '${subscription}')`, /Invalid push subscription/);
+await expectError('a push endpoint must be https', `select public.save_push_subscription('http://push.example.com/abc', '{"endpoint":"http://push.example.com/abc"}')`, /Invalid push subscription/);
+await db.exec(`reset role;`);
+const owners = await q(`select user_id from public.push_subscriptions where endpoint = '${endpoint}'`);
+check('a browser’s push subscription moves to whoever signs in on it', owners.length === 1 && owners[0].user_id === D, JSON.stringify(owners));
+await db.exec(`set role anon;`);
+await expectError('signed-out visitors can’t save push subscriptions', `select public.save_push_subscription('${endpoint}', '${subscription}')`, /permission denied/);
+await db.exec(`reset role;`);
+
+// Browser push follows each task's reminder
+const pushTask = async (fields) => (await one(`insert into public.tasks (user_id, title, ${Object.keys(fields).join(', ')}) values ('${D}', 'Push', ${Object.keys(fields).map((_, i) => `$${i + 1}`).join(', ')}) returning id`, Object.values(fields))).id;
+const minutes = (n) => new Date(Date.now() + n * 60e3).toISOString();
+const pushDue = await pushTask({ due_at: minutes(10), reminder_mode: 'offset', reminder_offset_minutes: 15 });
+const pushLater = await pushTask({ due_at: minutes(60), reminder_mode: 'offset', reminder_offset_minutes: 15 });
+const pushOff = await pushTask({ due_at: minutes(-5) });
+const pushStale = await pushTask({ due_at: minutes(-180), reminder_mode: 'offset', reminder_offset_minutes: 0 });
+const pushCustom = await pushTask({ due_at: minutes(120), reminder_mode: 'custom', reminder_at: minutes(-2) });
+const pushRecentOverdue = await pushTask({ due_at: minutes(-30), reminder_mode: 'offset', reminder_offset_minutes: 60 });
+await db.exec(`set role service_role;`);
+const pushed = (await q(`select id from public.claim_due_tasks()`)).map((row) => row.id);
+await db.exec(`reset role;`);
+check('push fires once a task’s reminder time arrives', pushed.includes(pushDue) && pushed.includes(pushCustom) && pushed.includes(pushRecentOverdue), JSON.stringify(pushed));
+check('push waits for reminders that aren’t due yet', !pushed.includes(pushLater));
+check('push skips tasks whose reminder is off', !pushed.includes(pushOff));
+check('push skips reminders more than an hour late', !pushed.includes(pushStale));
+await db.exec(`set role service_role;`);
+check('push fires only once per reminder', (await q(`select id from public.claim_due_tasks()`)).length === 0);
+await db.exec(`reset role; update public.tasks set reminder_offset_minutes = 30 where id = '${pushDue}'; set role service_role;`);
+check('changing the reminder arms push again', (await q(`select id from public.claim_due_tasks()`)).map((row) => row.id).includes(pushDue));
 await db.exec(`reset role;`);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
