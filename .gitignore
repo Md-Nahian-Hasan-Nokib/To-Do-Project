@@ -25,3 +25,7 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Supabase CLI local state and local database dumps
+/supabase/.temp
+/backup.sql
