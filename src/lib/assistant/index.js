@@ -3,22 +3,26 @@
 //   understandTask(text)       one typed task -> title, due date, repeat, priority, category, steps
 //   readTasks(text)            a pasted message, email or list -> several tasks
 //   suggestStepsFor(title)     steps for a task, from the task-type model's templates
+//   planDay(tasks)             an order for today's work that fits the time left (planner.js)
+//   catchUpPlan(overdue)       new dates that spread overdue tasks over the coming days
+//   summarizeSpace(tasks)      a few sentences on how a shared space is doing
+//   modelReport(examples)      how accurate the models are, for the AI insights dialog
 //
 // Dates and times come from rules (dateParser.js); category and task type come from two Naive Bayes
-// models trained on the examples in trainingData.js when this module loads.
+// models (models.js) trained on the examples in trainingData.js when this module loads. A third
+// model also learns from the categories the person chose themselves, when they have any.
 
 import { parseWhen } from './dateParser';
-import { trainNaiveBayes } from './naiveBayes';
-import { CATEGORY_EXAMPLES, GENERIC_STEPS, TASK_TYPE_EXAMPLES, TASK_TYPES } from './trainingData';
+import { accuracy } from './naiveBayes';
+import { categoryModel, hintsFor, personalCategoryModel, TASK_TYPE_CONFIDENCE, taskTypeModel } from './models';
+import { GENERIC_STEPS, TASK_TYPES } from './trainingData';
+import { HELD_OUT_CATEGORIES, HELD_OUT_TASK_TYPES } from './heldOut';
 
-// Smoothing 0.1 was chosen on the held-out tasks in heldOut.js: the same accuracy as 1, with
-// confidence that separates right answers (about 0.9 on average) from wrong ones.
-export const categoryModel = trainNaiveBayes(CATEGORY_EXAMPLES, { smoothing: 0.1 });
-export const taskTypeModel = trainNaiveBayes(TASK_TYPE_EXAMPLES, { smoothing: 0.1 });
+export { categoryModel, taskTypeModel, hintsFor, minutesFor, taskTypeOf } from './models';
+export { catchUpPlan, planDay, summarizeSpace } from './planner';
 
-// Below these, the assistant leaves the category empty and suggests general steps instead of guessing.
+// Below this, the assistant leaves the category empty instead of guessing.
 const CATEGORY_CONFIDENCE = 0.6;
-const TASK_TYPE_CONFIDENCE = 0.5;
 const MAX_TASKS = 50;
 
 // Words that mark priority. They are taken out of the title.
@@ -43,8 +47,9 @@ const CATEGORY_SYNONYMS = {
   Personal: ['personal', 'life', 'family', 'friends', 'self'],
 };
 
-function categoryFor(text, categories) {
-  const prediction = categoryModel.predict(text);
+function categoryFor(text, categories, personal) {
+  const model = personalCategoryModel(personal) || categoryModel;
+  const prediction = model.predict(text);
   if (!prediction || prediction.confidence < CATEGORY_CONFIDENCE) return '';
   const synonyms = CATEGORY_SYNONYMS[prediction.label] || [prediction.label.toLowerCase()];
   return categories.find((category) => synonyms.includes(category.trim().toLowerCase())) || prediction.label;
@@ -72,7 +77,7 @@ function cleanTitle(text, source = text) {
  * Understands one task written in plain words.
  * Returns a draft { title, due_at, priority, category, notes, completed, subtasks, repeat_rule, series_id }.
  */
-export function understandTask(text, { now = new Date(), categories = [], locale } = {}) {
+export function understandTask(text, { now = new Date(), categories = [], locale, personal } = {}) {
   let source = String(text || '').trim();
   let steps = [];
   // "Plan trip: book hotel, buy tickets, pack" -> steps
@@ -94,16 +99,20 @@ export function understandTask(text, { now = new Date(), categories = [], locale
   let title = cleanTitle(remaining, withoutPriority);
   if (!title) title = cleanTitle(source) || capitalise(squash(source)).slice(0, 160);
 
+  const hints = hintsFor(title);
   return {
     title,
     due_at: when.due ? when.due.toISOString() : null,
     priority,
-    category: categoryFor(title, categories),
+    category: categoryFor(title, categories, personal),
     notes: '',
     completed: false,
     subtasks: steps.map((step) => ({ title: step, completed: false })),
     repeat_rule: when.due ? when.repeat : 'none',
     series_id: null,
+    // Suggestions from the task's kind: how long it takes, and how early to remind (minutes).
+    estimate_minutes: hints.type ? hints.minutes : null,
+    suggested_reminder: hints.reminder,
   };
 }
 
@@ -154,5 +163,20 @@ export function suggestStepsFor(title, notes = '', existing = []) {
     steps: template.filter((step) => !have.has(step.toLowerCase())),
     type: confident ? prediction.label : null,
     confidence: prediction?.confidence ?? 0,
+  };
+}
+
+/**
+ * How the built-in models do on tasks they never saw in training, and what the person's own
+ * examples teach the category model. For the AI insights dialog.
+ */
+export function modelReport(personal = []) {
+  const own = personalCategoryModel(personal);
+  return {
+    categoryAccuracy: accuracy(categoryModel, HELD_OUT_CATEGORIES),
+    taskTypeAccuracy: accuracy(taskTypeModel, HELD_OUT_TASK_TYPES),
+    personalAccuracy: own ? accuracy(own, HELD_OUT_CATEGORIES) : null,
+    personalExamples: Array.isArray(personal) ? personal.length : 0,
+    learnedCategories: [...new Set((personal || []).map((example) => example.label))].sort(),
   };
 }
