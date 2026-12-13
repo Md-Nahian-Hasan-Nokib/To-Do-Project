@@ -1,8 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 
-const recognitionClass = () => (typeof window === 'undefined' ? null : window.SpeechRecognition || window.webkitSpeechRecognition || null);
+// Brave has the speech API but no speech service behind it, so it always fails with "network".
+const recognitionClass = () => (typeof window === 'undefined' || navigator.brave ? null : window.SpeechRecognition || window.webkitSpeechRecognition || null);
 export const VOICE_LANG_KEY = 'daylight-voice-lang';
 export const VOICE_LANGUAGES = [{ id: 'en-US', label: 'English' }, { id: 'bn-BD', label: 'বাংলা' }];
+
+/** What to tell the person for each speech-recognition error code, or '' to say nothing. */
+export function voiceErrorMessage(code, lang) {
+  switch (code) {
+    case 'aborted': return ''; // Stopped on purpose, or another tab took the microphone.
+    case 'no-speech': return 'Didn’t catch that. Try again.';
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return typeof window !== 'undefined' && window.isSecureContext === false
+        ? 'Voice input only works on a secure (https) page.'
+        : 'Allow the microphone for this site to speak a task.';
+    case 'audio-capture': return 'No microphone was found. Check that one is connected and allowed, then try again.';
+    case 'network': return 'Your browser couldn’t reach its speech service. Voice input needs an internet connection and works best in Chrome or Edge.';
+    case 'language-not-supported': return `This browser can’t recognise ${VOICE_LANGUAGES.find((option) => option.id === lang)?.label || 'that language'}. Choose another voice language in Details, or type the task.`;
+    default: return `Voice input stopped${code ? ` (${code})` : ''}. Try again, or type the task.`;
+  }
+}
 
 export function readVoiceLang() {
   try {
@@ -37,14 +55,12 @@ export default function useVoiceInput(onText) {
       const text = Array.from(event.results || []).map((result) => result[0]?.transcript || '').join(' ').trim();
       if (text) latest.current(text);
     };
-    listener.onerror = (event) => setError(event.error === 'not-allowed' || event.error === 'service-not-allowed'
-      ? 'Allow the microphone for this site to speak a task.'
-      : event.error === 'no-speech' ? 'Didn’t catch that. Try again.' : 'Voice input stopped. Try again, or type the task.');
+    listener.onerror = (event) => setError(voiceErrorMessage(event.error, lang));
     listener.onend = () => setListening(false);
     recognition.current = listener;
     setError('');
     setListening(true);
-    try { listener.start(); } catch { setListening(false); }
+    try { listener.start(); } catch { setListening(false); setError('Voice input couldn’t start. Try again, or type the task.'); }
   };
   const stop = () => recognition.current?.stop?.();
 
