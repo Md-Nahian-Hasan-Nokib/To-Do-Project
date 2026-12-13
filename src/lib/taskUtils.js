@@ -3,6 +3,9 @@ export const LEGACY_TASK_COLUMNS = 'id,title,completed,created_at,due_at,priorit
 export const TASK_COLUMNS = `${LEGACY_TASK_COLUMNS},user_id,assigned_to`;
 /** With the time estimate and completion time from the latest schema.sql. */
 export const FULL_TASK_COLUMNS = `${TASK_COLUMNS},estimate_minutes,completed_at`;
+/** Choices for how long a task takes, in minutes. */
+export const ESTIMATE_OPTIONS = [15, 30, 45, 60, 90, 120, 180, 240, 480];
+export const estimateLabel = (minutes) => (minutes < 60 ? `${minutes} min` : `${String(minutes / 60).replace('.5', '½')} h`);
 export const SPACE_COLORS = ['pine', 'marigold', 'brick', 'sky', 'plum', 'slate'];
 
 /** True when a Supabase error means a column from the latest schema.sql doesn't exist yet. */
