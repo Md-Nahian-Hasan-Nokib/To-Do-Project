@@ -590,6 +590,28 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     if (value.trim() !== (task.category || '')) updateTaskOrganization(task, { category: value.trim() });
     else clearCategoryDraft(task.id);
   };
+  /**
+   * Closing a task's details (or opening another task's) with unsaved edits keeps them one tap
+   * away: the notice offers to reopen the task with the edits still in place.
+   */
+  const leaveDetails = () => {
+    const task = detailsTaskId && tasks.find((item) => item.id === detailsTaskId);
+    if (!task) return;
+    const changed = titleDraft.trim() !== task.title || notesDraft.trim() !== (task.notes || '').trim()
+      || JSON.stringify(subtasksDraft) !== JSON.stringify(Array.isArray(task.subtasks) ? task.subtasks : []) || subtaskDraft.trim() !== '';
+    if (!changed) return;
+    const drafts = { title: titleDraft, notes: notesDraft, subtasks: subtasksDraft, step: subtaskDraft };
+    setNotice({
+      text: `Your changes to “${task.title}” weren’t saved.`,
+      action: { label: 'Reopen', onClick: () => {
+        setDetailsTaskId(task.id); setTitleDraft(drafts.title); setNotesDraft(drafts.notes); setSubtasksDraft(drafts.subtasks); setSubtaskDraft(drafts.step);
+        setNotice(null);
+      } },
+    });
+  };
+  const closeDetails = () => { leaveDetails(); setDetailsTaskId(null); };
+  const switchDetails = (task) => { if (detailsTaskId !== task.id) leaveDetails(); openDetails(task); };
+
   const saveTaskDetails = async (task) => {
     const title = titleDraft.trim();
     if (!title) return;
@@ -684,7 +706,7 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
   const rowHandlers = {
     due: { editingId: editingDueTaskId, value: editingDueValue, savingId: savingDueTaskId, onChange: setEditingDueValue, onEdit: editTaskDueDate, onSave: saveTaskDueDate, onCancel: () => setEditingDueTaskId(null) },
     details: {
-      openId: detailsTaskId, onOpen: openDetails, onClose: () => setDetailsTaskId(null), onSave: saveTaskDetails, saving: savingDetails,
+      openId: detailsTaskId, onOpen: switchDetails, onClose: closeDetails, onSave: saveTaskDetails, saving: savingDetails,
       title: titleDraft, setTitle: setTitleDraft, notes: notesDraft, setNotes: setNotesDraft, subtasks: subtasksDraft, setSubtasks: setSubtasksDraft, subtaskDraft, setSubtaskDraft,
       suggestSteps: assistant.suggestSteps,
     },
