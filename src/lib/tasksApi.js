@@ -1,11 +1,14 @@
 import { supabase } from '../supabaseClient';
-import { LEGACY_TASK_COLUMNS, TASK_COLUMNS, isMissingColumn } from './taskUtils';
+import { FULL_TASK_COLUMNS, LEGACY_TASK_COLUMNS, TASK_COLUMNS, isMissingColumn } from './taskUtils';
 
-// Until supabase/schema.sql has been re-run, the tasks table has no assigned_to column. The app then
-// reads the older column set and hides assignment, instead of failing to load any tasks at all.
-let legacySchema = false;
-export const taskColumns = () => (legacySchema ? LEGACY_TASK_COLUMNS : TASK_COLUMNS);
-export const hasAssignmentColumns = () => !legacySchema;
+// Until supabase/schema.sql has been re-run, the tasks table lacks the newest columns. The app then
+// reads an older column set and hides what needs the missing ones (time estimates; on the oldest
+// tables, assignment too), instead of failing to load any tasks at all.
+const COLUMN_SETS = [FULL_TASK_COLUMNS, TASK_COLUMNS, LEGACY_TASK_COLUMNS];
+let columnSet = 0;
+export const taskColumns = () => COLUMN_SETS[columnSet];
+export const hasAssignmentColumns = () => columnSet < 2;
+export const hasEstimateColumn = () => columnSet === 0;
 
 // Supabase returns at most 1000 rows per request by default, so tasks are read in pages.
 const PAGE_SIZE = 1000;
@@ -29,12 +32,11 @@ async function readAllTasks() {
 /** All tasks the signed-in user can see, newest first. Returns { data, error, legacySchema }. */
 export async function fetchTasks({ redetect = false } = {}) {
   // Checked again on each sign-in, so running schema.sql takes effect without clearing anything.
-  if (redetect) legacySchema = false;
-  const read = readAllTasks;
-  let result = await read();
-  if (result.error && !legacySchema && isMissingColumn(result.error)) {
-    legacySchema = true;
-    result = await read();
+  if (redetect) columnSet = 0;
+  let result = await readAllTasks();
+  while (result.error && columnSet < COLUMN_SETS.length - 1 && isMissingColumn(result.error)) {
+    columnSet += 1;
+    result = await readAllTasks();
   }
-  return { data: result.data, error: result.error, legacySchema };
+  return { data: result.data, error: result.error, legacySchema: columnSet === 2 };
 }

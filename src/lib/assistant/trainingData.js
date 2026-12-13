@@ -124,6 +124,32 @@ export const TASK_TYPES = {
   },
 };
 
+/**
+ * Typical effort for each task type, used when a task has no estimate of its own:
+ * minutes of work, and how long before the deadline a reminder helps (minutes, one of the app's
+ * reminder choices). An exam needs a reminder the day before; a meeting, just before it starts.
+ */
+export const TASK_TYPE_HINTS = {
+  exam: { minutes: 180, reminder: 1440 },
+  assignment: { minutes: 120, reminder: 1440 },
+  presentation: { minutes: 120, reminder: 1440 },
+  research: { minutes: 120, reminder: 1440 },
+  coding: { minutes: 90, reminder: 60 },
+  meeting: { minutes: 60, reminder: 15 },
+  job: { minutes: 60, reminder: 1440 },
+  trip: { minutes: 60, reminder: 1440 },
+  event: { minutes: 60, reminder: 60 },
+  shopping: { minutes: 45, reminder: 60 },
+  bill: { minutes: 15, reminder: 1440 },
+  cleaning: { minutes: 45, reminder: 60 },
+  moving: { minutes: 180, reminder: 1440 },
+  health: { minutes: 60, reminder: 60 },
+  fitness: { minutes: 60, reminder: 30 },
+  cooking: { minutes: 45, reminder: 30 },
+  document: { minutes: 60, reminder: 1440 },
+};
+export const DEFAULT_TASK_MINUTES = 30;
+
 export const TASK_TYPE_EXAMPLES = Object.entries(TASK_TYPES).flatMap(([type, { examples: texts }]) => examples(type, texts));
 
 // Steps for a task the model can't place: still a useful way to start.

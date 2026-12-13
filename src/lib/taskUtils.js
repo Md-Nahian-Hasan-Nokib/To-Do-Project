@@ -1,6 +1,8 @@
 export const THEME_KEY = 'daylight-theme';
 export const LEGACY_TASK_COLUMNS = 'id,title,completed,created_at,due_at,priority,category,notes,subtasks,repeat_rule,series_id,workspace_id,reminder_mode,reminder_offset_minutes,reminder_at,reminder_channel';
 export const TASK_COLUMNS = `${LEGACY_TASK_COLUMNS},user_id,assigned_to`;
+/** With the time estimate and completion time from the latest schema.sql. */
+export const FULL_TASK_COLUMNS = `${TASK_COLUMNS},estimate_minutes,completed_at`;
 export const SPACE_COLORS = ['pine', 'marigold', 'brick', 'sky', 'plum', 'slate'];
 
 /** True when a Supabase error means a column from the latest schema.sql doesn't exist yet. */

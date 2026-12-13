@@ -915,3 +915,88 @@ $$;
 revoke all on function public.refund_ai_request(uuid) from public, anon, authenticated;
 grant execute on function public.refund_ai_request(uuid) to service_role;
 grant select, insert, update, delete on public.ai_usage to service_role;
+
+-- ---------------------------------------------------------------------------
+-- Smart features: time estimates, completion times and the weekly email digest
+-- ---------------------------------------------------------------------------
+
+-- How long a task should take, in minutes (optional). "Plan my day" fits tasks into the day with it.
+alter table public.tasks add column if not exists estimate_minutes integer;
+alter table public.tasks drop constraint if exists tasks_estimate_minutes_check;
+alter table public.tasks add constraint tasks_estimate_minutes_check check (estimate_minutes is null or estimate_minutes between 1 and 1440);
+grant update (estimate_minutes) on public.tasks to authenticated;
+
+-- When a task was completed, kept by the database (clients can't set it). The weekly digest and
+-- space summaries count what was finished this week with it.
+alter table public.tasks add column if not exists completed_at timestamptz;
+create or replace function public.track_completed_at()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if tg_op = 'INSERT' then
+    new.completed_at := case when new.completed then now() end;
+  elsif new.completed is distinct from old.completed then
+    new.completed_at := case when new.completed then now() end;
+  else
+    new.completed_at := old.completed_at;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists track_completed_at on public.tasks;
+create trigger track_completed_at before insert or update on public.tasks for each row execute function public.track_completed_at();
+revoke all on function public.track_completed_at() from public, anon, authenticated;
+
+-- The weekly digest is off unless the person turns it on. Kept apart from notification_settings,
+-- whose changes reschedule every reminder.
+create table if not exists public.weekly_digests (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  enabled boolean not null default false,
+  last_sent_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+alter table public.weekly_digests enable row level security;
+alter table public.weekly_digests force row level security;
+drop policy if exists "Users read their weekly digest setting" on public.weekly_digests;
+create policy "Users read their weekly digest setting" on public.weekly_digests for select to authenticated using ((select auth.uid()) = user_id);
+revoke all on public.weekly_digests from anon, authenticated;
+grant select on public.weekly_digests to authenticated;
+grant select, insert, update on public.weekly_digests to service_role;
+
+create or replace function public.set_weekly_digest(p_enabled boolean)
+returns public.weekly_digests language plpgsql security definer set search_path = '' as $$
+declare saved public.weekly_digests;
+begin
+  if auth.uid() is null then raise exception 'Sign in first' using errcode = '42501'; end if;
+  insert into public.weekly_digests (user_id, enabled) values (auth.uid(), coalesce(p_enabled, false))
+  on conflict (user_id) do update set enabled = excluded.enabled, updated_at = now()
+  returning * into saved;
+  return saved;
+end;
+$$;
+revoke all on function public.set_weekly_digest(boolean) from public, anon;
+grant execute on function public.set_weekly_digest(boolean) to authenticated;
+
+-- People whose digest is due: turned on, a confirmed email, Monday 08:00-08:59 in their own time
+-- zone, and none sent in the last six days. Marks them as sent in the same statement, so
+-- overlapping runs never send twice. Server-only; p_now exists for tests.
+create or replace function public.claim_weekly_digests(p_limit integer default 100, p_now timestamptz default now())
+returns table (user_id uuid, email text, timezone text)
+language sql security definer set search_path = '' as $$
+  with due as (
+    select d.user_id from public.weekly_digests d
+    join auth.users u on u.id = d.user_id
+    left join public.notification_settings s on s.user_id = d.user_id
+    cross join lateral (select p_now at time zone coalesce(s.timezone, 'UTC') as local_now) l
+    where d.enabled and u.email is not null and u.email_confirmed_at is not null
+      and extract(isodow from l.local_now) = 1 and extract(hour from l.local_now) = 8
+      and (d.last_sent_at is null or d.last_sent_at < p_now - interval '6 days')
+    limit p_limit
+    for update of d skip locked
+  )
+  update public.weekly_digests as d set last_sent_at = p_now
+  from due, auth.users u left join public.notification_settings s on s.user_id = u.id
+  where d.user_id = due.user_id and u.id = due.user_id
+  returning d.user_id, u.email::text, coalesce(s.timezone, 'UTC');
+$$;
+revoke all on function public.claim_weekly_digests(integer, timestamptz) from public, anon, authenticated;
+grant execute on function public.claim_weekly_digests(integer, timestamptz) to service_role;

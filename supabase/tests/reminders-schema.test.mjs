@@ -395,5 +395,44 @@ await db.exec(`reset role; update public.tasks set reminder_offset_minutes = 30 
 check('changing the reminder arms push again', (await q(`select id from public.claim_due_tasks()`)).map((row) => row.id).includes(pushDue));
 await db.exec(`reset role;`);
 
+// Time estimates and completion times
+const est = (await one(`insert into public.tasks (user_id, title, estimate_minutes) values ('${D}', 'Estimate me', 45) returning id, estimate_minutes, completed_at`));
+check('a task can carry a time estimate', est.estimate_minutes === 45 && est.completed_at === null);
+await expectError('an estimate must be 1 to 1440 minutes', `insert into public.tasks (user_id, title, estimate_minutes) values ('${D}', 'x', 0)`, /tasks_estimate_minutes_check/);
+await db.exec(`update public.tasks set completed = true where id = '${est.id}'`);
+const doneAt = (await one(`select completed_at from public.tasks where id = '${est.id}'`)).completed_at;
+check('completing a task records when', doneAt instanceof Date && Date.now() - doneAt.getTime() < 60e3);
+await db.exec(`update public.tasks set title = 'Renamed', completed_at = now() - interval '3 days' where id = '${est.id}'`);
+check('the completion time can’t be rewritten', (await one(`select completed_at from public.tasks where id = '${est.id}'`)).completed_at.getTime() === doneAt.getTime());
+await db.exec(`update public.tasks set completed = false where id = '${est.id}'`);
+check('reopening a task clears its completion time', (await one(`select completed_at from public.tasks where id = '${est.id}'`)).completed_at === null);
+await asUser(D);
+await db.exec(`update public.tasks set estimate_minutes = 30 where id = '${est.id}'`);
+await expectError('people can’t set the completion time themselves', `update public.tasks set completed_at = now() where id = '${est.id}'`, /permission denied/);
+await db.exec(`reset role;`);
+check('people can change their task’s estimate', (await one(`select estimate_minutes from public.tasks where id = '${est.id}'`)).estimate_minutes === 30);
+
+// Weekly digest: off until turned on, sent once on Monday morning in the person's time zone
+await asUser(B);
+check('the weekly digest is off until turned on', (await q(`select * from public.weekly_digests`)).length === 0);
+const digest = await one(`select (public.set_weekly_digest(true)).*`);
+check('people can turn the weekly digest on', digest.enabled === true && digest.user_id === B);
+await expectError('people can’t mark their digest as sent', `update public.weekly_digests set last_sent_at = now()`, /permission denied/);
+await expectError('people can’t claim digests', `select * from public.claim_weekly_digests()`, /permission denied/);
+await db.exec(`reset role; insert into public.notification_settings (user_id, timezone) values ('${B}', 'Asia/Dhaka') on conflict (user_id) do update set timezone = excluded.timezone;`);
+await db.exec(`set role service_role;`);
+const sundayEvening = await q(`select * from public.claim_weekly_digests(100, '2026-12-13T14:00:00Z')`); // Sun 20:00 in Dhaka
+const mondayMorning = await q(`select * from public.claim_weekly_digests(100, '2026-12-14T02:30:00Z')`); // Mon 08:30 in Dhaka
+const sameMorning = await q(`select * from public.claim_weekly_digests(100, '2026-12-14T02:45:00Z')`);
+const nextMonday = await q(`select * from public.claim_weekly_digests(100, '2026-12-21T02:10:00Z')`);
+await db.exec(`reset role;`);
+check('the digest waits for Monday 8am in the person’s time zone', sundayEvening.length === 0 && mondayMorning.length === 1 && mondayMorning[0].email === 'b@example.com' && mondayMorning[0].timezone === 'Asia/Dhaka', JSON.stringify(mondayMorning));
+check('the digest is sent once a week', sameMorning.length === 0 && nextMonday.length === 1);
+await asUser(B);
+await db.exec(`select public.set_weekly_digest(false)`);
+await db.exec(`reset role; set role service_role;`);
+check('a digest that was turned off isn’t sent', (await q(`select * from public.claim_weekly_digests(100, '2026-12-28T02:10:00Z')`)).length === 0);
+await db.exec(`reset role;`);
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
