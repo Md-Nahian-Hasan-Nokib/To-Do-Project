@@ -15,6 +15,15 @@ function useDropTarget(onMoveTask) {
   return { overKey, bind };
 }
 
+/** Buttons that move a task a day earlier or later: the keyboard and touch alternative to dragging. */
+function MoveButtons({ task, dayKey, onMoveTask }) {
+  const shifted = (amount) => { const date = new Date(`${dayKey}T12:00:00`); date.setDate(date.getDate() + amount); return localDateKey(date); };
+  return <span className="calendar-move">
+    <button type="button" className="icon-button" aria-label={`Move “${task.title}” to the day before`} title="Day before" onClick={() => onMoveTask(task.id, shifted(-1))}><ChevronLeft size={14} aria-hidden="true" /></button>
+    <button type="button" className="icon-button" aria-label={`Move “${task.title}” to the day after`} title="Day after" onClick={() => onMoveTask(task.id, shifted(1))}><ChevronRight size={14} aria-hidden="true" /></button>
+  </span>;
+}
+
 const dragProps = (task) => ({ draggable: true, onDragStart: (event) => { event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; } });
 
 export default function CalendarView({ mode, calendarMonth, calendarCells, weekDays, tasksByDay, selectedDay, onSelectDay, onChangeMonth, onShiftWeek, onShowToday, onMoveTask, onToggle, unscheduledCount, onShowList, now }) {
@@ -35,7 +44,7 @@ export default function CalendarView({ mode, calendarMonth, calendarCells, weekD
         <h3 aria-live="polite">{isWeek ? weekTitle : monthTitle}</h3>
       </div>
       <div className="calendar-head-actions">
-        <p className="calendar-hint">Drag a task onto a day to reschedule it</p>
+        <p className="calendar-hint">Drag a task onto a day, or use its arrows, to reschedule it</p>
         <button type="button" className="button button-quiet button-sm" onClick={onShowToday}>Today</button>
       </div>
     </header>
@@ -53,6 +62,7 @@ export default function CalendarView({ mode, calendarMonth, calendarCells, weekD
             {dayTasks.map((task) => <div className={`week-card ${task.completed ? 'is-complete' : ''} priority-${task.priority || 'normal'}`} key={task.id} {...dragProps(task)} title="Drag to another day to reschedule">
               <TaskCheck task={task} onToggle={onToggle} size="sm" />
               <div><span className="week-card-title">{task.title}</span><time dateTime={task.due_at}>{formatTime(task.due_at)}</time></div>
+              <MoveButtons task={task} dayKey={key} onMoveTask={onMoveTask} />
             </div>)}
             {!dayTasks.length && <span className="week-col-empty" aria-hidden="true" />}
           </div>
@@ -94,6 +104,7 @@ export default function CalendarView({ mode, calendarMonth, calendarCells, weekD
             <TaskCheck task={task} onToggle={onToggle} size="sm" />
             <span className="agenda-title">{task.title}</span>
             <time dateTime={task.due_at}>{formatTime(task.due_at)}</time>
+            <MoveButtons task={task} dayKey={selectedDay} onMoveTask={onMoveTask} />
           </li>)}
         </ul> : <div className="agenda-empty"><CalendarX2 size={20} aria-hidden="true" /><p>No tasks scheduled for this day.</p></div>}
       </aside>

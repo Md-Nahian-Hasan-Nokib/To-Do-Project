@@ -70,7 +70,7 @@ npm.cmd run dev
 
 1. Create a Supabase project.
 2. Open the Supabase **SQL Editor**, paste the contents of [`supabase/schema.sql`](supabase/schema.sql), and run it. It creates or upgrades the task and collaboration tables, policies, grants, and database functions. Run the script again after pulling schema updates.
-3. In Supabase **Authentication → Providers**, enable email/password sign-in. Configure email confirmation to suit your project.
+3. In Supabase **Authentication → Providers**, enable email/password sign-in, and keep **Confirm email** on. Shared-space invitations are accepted by the signed-in account whose email matches the invitation. With confirmation off, anyone could sign up with an invited address they don't own and join that space.
 4. In **Authentication → URL Configuration**, add `http://localhost:5173` to the allowed redirect URLs. Use that as the Site URL during local development.
 5. In the Supabase project settings, find the project URL and publishable key. Copy `.env.example` to `.env.local` and fill in:
 
@@ -260,6 +260,10 @@ The same update limits task notes to 4,000 characters and steps to 100, matching
 
 Push reminders require browser permission and the Supabase server-side scheduler. They are separate from email and SMS reminders, are turned on per browser under **Reminders → Browser notifications on this device**, and may not work in every browser or network environment.
 
+A push notification follows each task's own reminder setting. It arrives at the reminder time (for example 15 minutes before the deadline), only for tasks with a reminder turned on, and once per reminder. Changing the deadline or the reminder arms it again. A reminder more than an hour late is skipped, so turning push on never sends a burst of old notifications. Clicking a notification opens its task.
+
+On a shared computer, signing out stops that browser's push reminders. A subscription left behind without signing out is dropped when the next person signs in, so nobody sees someone else's reminders. Subscriptions the browser has withdrawn are deleted the next time a reminder is sent.
+
 1. Generate a VAPID key pair using a trusted Web Push tool. Put only its public key in `.env.local` as `VITE_VAPID_PUBLIC_KEY`.
 2. In Supabase Edge Function secrets, configure:
    - `VAPID_KEYS`: the full key-pair JSON, including the private key
@@ -274,7 +278,7 @@ Never commit VAPID private keys or scheduler secrets. If a private key has been 
 
 ## Offline behavior
 
-Daylight caches a signed-in user's tasks in that browser and queues task changes locally when offline. Pending changes sync in order when the connection returns. If the server permanently rejects a queued change (for example, the task belongs to a space you were removed from), that change is discarded and reported, and the rest of the queue still syncs. Network failures, timeouts, rate limits and server errors keep the change queued for the next attempt. The queue is browser-local: clearing site data or using another browser/device can remove or omit unsynced changes. Shared-workspace membership, account actions, invitations, and push configuration require a connection.
+Daylight caches a signed-in user's tasks in that browser and queues task changes locally when offline. The app itself also opens offline once it has been loaded: its service worker keeps a copy of the page and its build files (never task data, which comes from Supabase). Pending changes sync in order when the connection returns. If the server permanently rejects a queued change (for example, the task belongs to a space you were removed from), that change is discarded and reported, and the rest of the queue still syncs. Network failures, timeouts, rate limits and server errors keep the change queued for the next attempt. The queue is browser-local: clearing site data or using another browser/device can remove or omit unsynced changes. Shared-workspace membership, account actions, invitations, and push configuration require a connection.
 
 ## Development commands
 
@@ -326,6 +330,8 @@ supabase/tests/                Database tests run in PGlite
 - Browser code only uses the Supabase project URL, publishable key, and optional VAPID public key.
 - Email and SMS provider keys exist only as Edge Function secrets. Reminders are delivered only to the recipient's (assignee's or creator's) confirmed email and code-verified phone number; stored delivery errors have addresses and numbers removed.
 - Task data is cached in the browser for offline use. Avoid using the app on a shared device if that local cache is a concern; sign out and clear site data when appropriate.
+- Deleting an account needs the password, and the database checks that the sign-in happened in the last 10 minutes, so a leftover session can't delete the account.
+- Phone verification allows 5 tries per code, counted in the database before each check, so parallel guesses can't get extra tries.
 - Account deletion removes the auth user and cascades related rows. Supabase infrastructure backups may retain deleted data until their configured retention period expires.
 - The Supabase project operator can access project data as an administrator.
 

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 
 const mocks = vi.hoisted(() => ({
@@ -499,6 +499,110 @@ describe('Daylight account access', () => {
     expect(screen.getByRole('button', { name: 'Write project brief' })).toBeInTheDocument();
   });
 
+  it('offers to reopen task details closed with unsaved changes', async () => {
+    const query = configureWorkspace([{ id: 'task-1', title: 'Write brief', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Write brief' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Title for Write brief' }), { target: { value: 'Write the final brief' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+    expect(await screen.findByText('Your changes to “Write brief” weren’t saved.')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Title for Write brief' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    expect(screen.getByRole('textbox', { name: 'Title for Write brief' })).toHaveValue('Write the final brief');
+    expect(query.update).not.toHaveBeenCalled();
+  });
+
+  it('closes unchanged task details without a notice', async () => {
+    configureWorkspace([{ id: 'task-1', title: 'Write brief', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Write brief' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('textbox', { name: 'Title for Write brief' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument();
+  });
+
+  it('puts a change back and explains when the task was deleted elsewhere', async () => {
+    const query = configureWorkspace([{ id: 'task-1', title: 'Write project brief', completed: false, created_at: '2026-11-25T00:00:00Z' }]);
+    const select = query.select.getMockImplementation();
+    query.select.mockImplementation((columns) => (columns === 'id' ? makeQuery({ data: [], error: null }) : select(columns)));
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Write project brief' }));
+
+    expect(await screen.findByText('This task was deleted, or you can no longer change it.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Complete Write project brief' })).toBeInTheDocument();
+  });
+
+  it('says the next repeat is already scheduled when completing a task again', async () => {
+    const task = { id: 'task-1', title: 'Weekly report', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: '2026-12-10T04:00:00.000Z', repeat_rule: 'weekly', series_id: 'series-1' };
+    const query = configureWorkspace([task]);
+    query.single.mockResolvedValue({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "tasks_series_due_at_idx"' } });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete Weekly report' }));
+
+    expect(await screen.findByText('Done. The next “Weekly report” is already scheduled.')).toBeInTheDocument();
+    expect(screen.queryByText(/next repeat couldn’t be created/)).not.toBeInTheDocument();
+  });
+
+  it('moves a task a day later from the calendar without dragging', async () => {
+    const due = new Date(); due.setHours(15, 0, 0, 0);
+    const query = configureWorkspace([{ id: 'task-1', title: 'Lab report', completed: false, created_at: '2026-11-25T00:00:00Z', due_at: due.toISOString() }]);
+    render(<App />);
+    await screen.findByText('Lab report');
+    fireEvent.click(within(screen.getByRole('group', { name: 'Task view' })).getByRole('button', { name: 'Month' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Move “Lab report” to the day after' }));
+
+    const next = new Date(due); next.setDate(next.getDate() + 1);
+    await waitFor(() => expect(query.update).toHaveBeenCalledWith({ due_at: next.toISOString() }));
+  });
+
+  describe('browser push on a shared computer', () => {
+    let subscription;
+    beforeEach(() => {
+      subscription = { endpoint: 'https://push.example.com/abc', unsubscribe: vi.fn().mockResolvedValue(true), toJSON: () => ({ endpoint: 'https://push.example.com/abc' }) };
+      const registration = { pushManager: { getSubscription: vi.fn().mockResolvedValue(subscription) } };
+      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: vi.fn().mockResolvedValue(registration), addEventListener: vi.fn(), removeEventListener: vi.fn() } });
+    });
+    afterEach(() => { delete navigator.serviceWorker; });
+    const withPushRow = (row) => {
+      const pushQuery = makeQuery({ data: null, error: null });
+      pushQuery.maybeSingle = vi.fn().mockResolvedValue({ data: row, error: null });
+      const original = mocks.from.getMockImplementation();
+      mocks.from.mockImplementation((table) => (table === 'push_subscriptions' ? pushQuery : original(table)));
+      return pushQuery;
+    };
+
+    it('stops this browser’s reminders when you sign out', async () => {
+      configureWorkspace([]);
+      const pushQuery = withPushRow({ endpoint: subscription.endpoint });
+      mocks.signOut.mockResolvedValue({ error: null });
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: /Account menu for/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+      await waitFor(() => expect(mocks.signOut).toHaveBeenCalled());
+      expect(pushQuery.delete).toHaveBeenCalled();
+      expect(pushQuery.eq).toHaveBeenCalledWith('endpoint', subscription.endpoint);
+      expect(subscription.unsubscribe).toHaveBeenCalled();
+    });
+
+    it('drops reminders someone else left on this browser', async () => {
+      configureWorkspace([]);
+      withPushRow(null);
+      render(<App />);
+      await waitFor(() => expect(subscription.unsubscribe).toHaveBeenCalled());
+    });
+
+    it('keeps your own reminders on when you come back', async () => {
+      configureWorkspace([]);
+      const pushQuery = withPushRow({ endpoint: subscription.endpoint });
+      render(<App />);
+      await waitFor(() => expect(pushQuery.maybeSingle).toHaveBeenCalled());
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      expect(subscription.unsubscribe).not.toHaveBeenCalled();
+    });
+  });
+
   it('finds tasks by words in their notes and steps', async () => {
     configureWorkspace([
       { id: 'task-1', title: 'Trip prep', completed: false, created_at: '2026-11-25T00:00:00Z', notes: 'Renew passport first', subtasks: [] },
@@ -535,7 +639,7 @@ describe('Daylight account access', () => {
   it('keeps the cached list on screen when a refresh fails offline', async () => {
     window.localStorage.setItem('daylight-task-cache:user-1', JSON.stringify([{ id: 'task-1', title: 'Cached task', completed: false, created_at: '2026-11-25T00:00:00Z' }]));
     const query = configureWorkspace([]);
-    query.order.mockImplementation(() => Promise.resolve({ data: null, error: { message: 'TypeError: Failed to fetch' } }));
+    query.order.mockImplementation(() => makeQuery({ data: null, error: { message: 'TypeError: Failed to fetch' } }));
     render(<App />);
     expect(await screen.findByText('Cached task')).toBeInTheDocument();
     fireEvent.focus(window);

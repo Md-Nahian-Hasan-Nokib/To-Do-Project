@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS, browserTimeZone, scheduleMessage } from './lib/remind
 import { fetchTasks, hasAssignmentColumns } from './lib/tasksApi';
 import useSpaceMembers from './hooks/useSpaceMembers';
 import SpaceOverview from './components/SpaceOverview';
-import useTaskSync from './hooks/useTaskSync';
+import useTaskSync, { NOT_CHANGED } from './hooks/useTaskSync';
 import useUndoableDelete, { UNDO_WINDOW_MS } from './hooks/useUndoableDelete';
 import useWorkspaces from './hooks/useWorkspaces';
 import usePushReminders, { VAPID_PUBLIC_KEY } from './hooks/usePushReminders';
@@ -434,6 +434,10 @@ export default function TaskWorkspace({ session, onSignOut, theme, onToggleTheme
     const previous = Object.fromEntries(Object.keys(changes).map((key) => [key, task[key]]));
     patchLocal(task.id, changes);
     const { error: saveError, queued } = await persist({ type: 'update', id: task.id, changes });
+    if (saveError?.code === NOT_CHANGED.code) {
+      // Deleted elsewhere, or you lost access to it: show what's actually saved.
+      patchLocal(task.id, previous); setError(NOT_CHANGED.message); refreshTasks(); return 'failed';
+    }
     if (saveError) { patchLocal(task.id, previous); setError(failure); return 'failed'; }
     return queued ? 'queued' : 'saved';
   };

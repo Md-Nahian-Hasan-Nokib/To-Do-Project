@@ -415,6 +415,11 @@ kbd { display: inline-grid; place-items: center; min-width: 20px; height: 20px; 
 .week-card-title { display: block; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
 .week-card.is-complete .week-card-title { color: var(--faint); text-decoration: line-through; }
 .week-card time { color: var(--muted); font-size: 12px; }
+.calendar-move { display: inline-flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+.calendar-move .icon-button { width: 26px; height: 26px; }
+.agenda-item:hover .calendar-move, .agenda-item:focus-within .calendar-move, .week-card:hover .calendar-move, .week-card:focus-within .calendar-move { opacity: 1; }
+.week-card .calendar-move { grid-column: 2; justify-self: end; }
+@media (hover: none) { .calendar-move { opacity: 1; } }
 
 .calendar-unscheduled { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 12px 18px; border: 0; border-top: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: 13.5px; text-align: left; }
 .calendar-unscheduled:hover { color: var(--ink); }

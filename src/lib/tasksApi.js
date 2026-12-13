@@ -15,7 +15,9 @@ async function readAllTasks() {
   const rows = [];
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const from = page * PAGE_SIZE;
-    const result = await supabase.from('tasks').select(taskColumns()).order('created_at', { ascending: false }).order('id').range(from, from + PAGE_SIZE - 1);
+    let result;
+    try { result = await supabase.from('tasks').select(taskColumns()).order('created_at', { ascending: false }).order('id').range(from, from + PAGE_SIZE - 1); }
+    catch (error) { return { data: null, error }; }
     if (result.error) return result;
     const data = result.data || [];
     rows.push(...data);
